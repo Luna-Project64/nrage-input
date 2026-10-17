@@ -29,6 +29,12 @@
 #define _XINPUTCONTROLLER_H
 
 #include <stdio.h>
+// There used to be a WMI query here (GetXInputDevices) that looked for "IG_" in each PNP
+// device ID so XInput pads could be filtered out of the DirectInput device list. It was dead
+// code: the flag that would have run it was never set, so the filter matched nothing and every
+// XInput pad showed up under DirectInput anyway -- which is what existing configs bind against.
+// Removed rather than repaired, because the query is slow enough to be felt at startup and
+// enabling it now would silently break those configs.
 
 /*
 	Xinput header for NRage Plugin, by tecnicors.
