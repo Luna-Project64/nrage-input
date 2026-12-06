@@ -24,7 +24,7 @@
 #ifndef _NRINTERFACE_
 #define _NRINTERFACE_
 
-BOOL CALLBACK MainDlgProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam );
+INT_PTR CALLBACK MainDlgProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam );
 void SetModifier( CONTROLLER *pcController );
 void SetControllerDefaults( CONTROLLER *pcController );
 

@@ -30,6 +30,19 @@
 #include "resource.h"
 #include "Debug.h"
 
+#ifdef DOWS
+#undef _stprintf_s
+#define _stprintf_s _stprintf
+#undef _tcscpy_s
+#define _tcscpy_s( dest, count, src ) _tcscpy( dest, src )
+#undef _tcsncpy_s
+#define _tcsncpy_s( dest, count, src, n ) _tcsncpy( dest, src, n )
+#undef strcpy_s
+#define strcpy_s( dest, count, src ) strcpy( dest, src )
+#undef sscanf_s
+#define sscanf_s sscanf
+#endif
+
 #if SPECS_VERSION == 0x0100
 #include "./ControllerSpecs/Controller #1.0.h"
 #endif // #if SPECS_VERSION == 0x0100

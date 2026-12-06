@@ -94,6 +94,8 @@ target_include_directories(NRage_Input_V2 PRIVATE
 )
 
 target_link_libraries(NRage_Input_V2 PRIVATE
+    ${DOWS}/lib/libxinput.so
+    ${DOWS}/lib/libdinput.so
     freetype
     pthread
     dl

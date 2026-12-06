@@ -32,6 +32,7 @@
 #include "DirectInput.h"
 #include "International.h"
 #include "Luna.h"
+#include <stdint.h>
 
 // ProtoTypes //
 bool prepareHeap();

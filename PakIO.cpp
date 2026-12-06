@@ -33,6 +33,10 @@
 #include "PakIO.h"
 #include "GBCart.h"
 
+#ifndef min
+#define min(a, b) ((a) < (b) ? (a) : (b))
+#endif
+
 // ProtoTypes
 BYTE AddressCRC( LPCBYTE Address );
 BYTE DataCRC( LPCBYTE Data, const int iLength );
@@ -1424,7 +1428,7 @@ BYTE AddressCRC( LPCBYTE Address )
 {
 	bool HighBit;
 	WORD Data = MAKEWORD( Address[1], Address[0] );
-	register BYTE Remainder = ( Data >> 11 ) & 0x1F;
+	BYTE Remainder = ( Data >> 11 ) & 0x1F;
 
 	BYTE bBit = 5;
 
@@ -1445,7 +1449,7 @@ BYTE AddressCRC( LPCBYTE Address )
 
 BYTE DataCRC( LPCBYTE Data, const int iLength )
 {
-	register BYTE Remainder = Data[0];
+	BYTE Remainder = Data[0];
 
 	int iByte = 1;
 	BYTE bBit = 0;

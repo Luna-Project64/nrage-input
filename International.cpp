@@ -27,7 +27,7 @@
 #include <windows.h>
 #include <tchar.h>
 #include <stdio.h>
-#include "debug.h"
+#include "Debug.h"
 
 LANGID GetNTDLLNativeLangID();
 BOOL IsHongKongVersion();
@@ -107,7 +107,7 @@ BOOL IsHongKongVersion()
 {
     HMODULE hMod;
     BOOL bRet=FALSE;
-	typedef BOOL (WINAPI *IMMRELEASECONTEXT)(HWND,HIMC);
+	typedef BOOL (WINAPI *IMMRELEASECONTEXT)(HWND,long);
     IMMRELEASECONTEXT pImmReleaseContext;
 
     hMod = LoadLibrary(_T("imm32.dll"));
