@@ -31,6 +31,8 @@
 #include "Interface.h"
 #include "FileAccess.h"
 #include "DirectInput.h"
+#include <commdlg.h>
+#include <string.h>
 #include <string>
 using std::string;
 
@@ -1286,7 +1288,11 @@ bool StoreConfigToINI()
 	TCHAR szFilename[MAX_PATH]{};
 	if (*gPluginConfigDir)
 	{
+#ifdef DOWS
+		strncpy(szFilename, gPluginConfigDir, MAX_PATH);
+#else
 		strcpy_s(szFilename, gPluginConfigDir);
+#endif
 	}
 	else
 	{
@@ -1397,7 +1403,11 @@ bool LoadConfigFromINI()
 	TCHAR szFilename[MAX_PATH]{};
 	if (*gPluginConfigDir)
 	{
+#ifdef DOWS
+		strncpy(szFilename, gPluginConfigDir, MAX_PATH);
+#else
 		strcpy_s(szFilename, gPluginConfigDir);
+#endif
 	}
 	else
 	{
@@ -1449,7 +1459,11 @@ LANGID GetLanguageFromINI()
 	TCHAR szFilename[MAX_PATH]{};
 	if (*gPluginConfigDir)
 	{
+#ifdef DOWS
+		strncpy(szFilename, gPluginConfigDir, MAX_PATH);
+#else
 		strcpy_s(szFilename, gPluginConfigDir);
+#endif
 	}
 	else
 	{
@@ -1490,6 +1504,10 @@ LANGID GetLanguageFromINI()
 	DebugWriteA("Couldn't find a Language= line in INI file...\n");
 	return 0;
 }
+
+#ifdef DOWS
+#define _snprintf snprintf
+#endif
 
 // both the following functions assume the buffer is big enough
 inline void GUIDtoStringA( char * szGUIDbuf, const GUID guid )

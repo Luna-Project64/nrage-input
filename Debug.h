@@ -48,8 +48,8 @@ void _DebugFlush();
 #else // #ifndef _DEBUG
 #define DebugWriteByteA(str)
 #define DebugWriteWordA(str)
-#define DebugWriteA	;//
-#define DebugWriteW	;//
+#define DebugWriteA(...)	do{}while(0);//
+#define DebugWriteW(...)	do{}while(0);//
 #define	WriteDatasA(header,control,data,hr)
 #define CloseDebugFile()
 #define DebugFlush()

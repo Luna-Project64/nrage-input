@@ -31,6 +31,14 @@
 #include "Luna.h"
 #include <math.h>
 
+#ifndef min
+#define min(a, b) ((a) < (b) ? (a) : (b))
+#endif
+
+#ifndef max
+#define max(a, b) ((a) > (b) ? (a) : (b))
+#endif
+
 // ProtoTypes //
 HRESULT AcquireDevice( LPDIRECTINPUTDEVICE8 lpDirectInputDevice );
 
@@ -664,13 +672,6 @@ BOOL CALLBACK EnumGetEffectTypes( LPCDIEFFECTINFO pdei, LPVOID pvRef )
 // EnumMakeDeviceList has been rewritten. --rabid
 BOOL CALLBACK EnumMakeDeviceList( LPCDIDEVICEINSTANCE lpddi, LPVOID pvRef )
 {
-	MakeDeviceCtx* pctx = (MakeDeviceCtx*) pvRef;
-	if (pctx->acquired)
-		pctx->data = GetXInputDevices();
-
-	if( IsXInputDevice( pctx->data, &lpddi->guidProduct ) )		// Check if is XInput device --tecnicors
-        return DIENUM_CONTINUE;
-
 	if (IsEqualGUID(g_sysMouse.guidInstance, lpddi->guidInstance))
 		return DIENUM_CONTINUE;
 
@@ -894,7 +895,7 @@ bool CreateEffectHandle( HWND hWnd, LPDIRECTINPUTDEVICE8 lpDirectInputDevice, LP
 	
 	hResult = lpDirectInputDevice->SetProperty( DIPROP_AUTOCENTER, &dipdw.diph );
 
-	long rglDirection[] = { 1, 1 };
+	LONG rglDirection[] = { 1, 1 };
 	LPGUID EffectGuid;
     DIEFFECT eff;
     ZeroMemory( &eff, sizeof(eff) );
@@ -1239,7 +1240,11 @@ void InitMouse()
 	{
 		g_sysMouse.guidInstance = GUID_SysMouse;
 		g_sysMouse.dwDevType = DI8DEVTYPE_MOUSE;
+#ifndef DOWS
 		_tcsncpy_s(g_sysMouse.szProductName, STRING_GUID_SYSMOUSE, ARRAYSIZE(g_sysMouse.szProductName));
+#else
+		strncpy(g_sysMouse.szProductName, STRING_GUID_SYSMOUSE, ARRAYSIZE(g_sysMouse.szProductName));
+#endif
 	}
 	else
 		g_sysMouse.didHandle = NULL;
