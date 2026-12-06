@@ -4089,9 +4089,6 @@ void UpdateControllerStructures()
 			g_iFirstController = i;
 	}
 
-	// The bindings were just replaced wholesale from the dialog's copy. Anything the user
-	// rebound or cleared must stop waiting for its old device; anything they left alone keeps
-	// waiting, so it still comes alive when that device is plugged in.
 	RevalidatePendingBindings();
 
 	LeaveCriticalSection( &g_critical );

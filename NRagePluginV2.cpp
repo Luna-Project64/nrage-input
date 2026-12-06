@@ -241,9 +241,7 @@ EXPORT void CALL DllConfig ( HWND hParent )
 	}
 	else
 	{
-		// Pick up anything plugged in since we last looked, so the dialog's device lists are
-		// current. The hotplug watcher normally handles this from the emulation thread, but
-		// that isn't running when the user opens this from the emulator's menu with no ROM.
+		// no ROM running means nothing polls for hotplug, so rescan here
 		EnterCriticalSection ( &g_critical );
 		RescanInputDevices();
 		LeaveCriticalSection ( &g_critical );
@@ -381,8 +379,6 @@ EXPORT void CALL InitiateControllers (CONTROL_INFO ControlInfo)
 			return;
 	}
 
-	// Watch for controllers arriving or leaving from here on. Without this the device list is
-	// frozen at whatever was connected when the ROM was loaded.
 	StartDeviceWatcher();
 
 	int iDevice;
@@ -825,7 +821,7 @@ EXPORT void CALL CloseDLL (void)
 
 	// ZeroMemory( g_pcControllers, sizeof(g_pcControllers) ); // why zero the memory if we're just going to close down?
 
-	StopDeviceWatcher();	// must go before FreeDirectInput: it can trigger a rescan
+	StopDeviceWatcher();
 	FreeDirectInput();
 
 	return;

@@ -50,19 +50,9 @@ using std::string;
 #define IDR_PROFILE_DEFAULT4 -1
 #endif
 
-/////////////////////////////////////////////////////////////////////////////////
-// Pending bindings
-//
-// A BUTTON only remembers a pointer to the DEVICE it came from, so an assignment whose device
-// wasn't plugged in when the config was read used to be thrown away outright -- which is why
-// connecting a controller after the emulator had started meant reconfiguring it by hand (or,
-// more often, restarting the emulator). Now the assignment is kept with a null parentDevice
-// and what it was looking for is recorded here, so RescanInputDevices() can finish the job
-// when the device turns up.
 static std::vector<PENDINGBIND> g_vPendingBinds;
 
-	// Output streams for assignments whose device isn't connected. They have no slot in
-	// g_devList to hang off, so the config writer gives them one block per remembered device.
+// config lines for assignments whose device isn't connected, one block per device
 struct ORPHANSTREAM
 {
 	GUID guidInstance;
@@ -80,7 +70,7 @@ void ClearPendingBindings()
 static void AddPendingBinding( BYTE bKind, BYTE bController, short iIndex, const BUTTON &btn, REFGUID rGUID, LPCTSTR pszProductName, BYTE bProductCounter )
 {
 	if( btn.bBtnType == DT_UNASSIGNED )
-		return;		// nothing to reconnect; an empty slot doesn't belong to any device
+		return;
 
 	PENDINGBIND pb;
 	ZeroMemory( &pb, sizeof(pb) );
@@ -102,8 +92,6 @@ static void AddPendingBinding( BYTE bKind, BYTE bController, short iIndex, const
 		bKind, bController, iIndex, pb.szProductName, bProductCounter );
 }
 
-	// Where does this pending binding want to be written?  NULL if it no longer makes sense
-	// (the modifier array shrank, say, because the config was reloaded underneath us).
 static LPBUTTON PendingBindTarget( const PENDINGBIND &pb )
 {
 	switch( pb.bKind )
@@ -131,8 +119,6 @@ static LPBUTTON PendingBindTarget( const PENDINGBIND &pb )
 	return NULL;
 }
 
-	// Is the assignment this record describes still sitting in that slot, unbound?  False once
-	// the user has rebound or cleared it, at which point the record is just stale.
 static bool PendingBindMatches( const PENDINGBIND &pb, const BUTTON &btn )
 {
 	return !btn.parentDevice
@@ -141,8 +127,6 @@ static bool PendingBindMatches( const PENDINGBIND &pb, const BUTTON &btn )
 		&& btn.bAxisID == pb.bAxisID;
 }
 
-// Which device was this slot's assignment waiting on?  NULL if it isn't waiting on one.
-// Used by the config writer so that saving with a controller unplugged doesn't erase it.
 LPPENDINGBIND FindPendingBinding( BYTE bKind, BYTE bController, short iIndex, const BUTTON &btn )
 {
 	for( size_t i = 0; i < g_vPendingBinds.size(); ++i )
@@ -157,9 +141,6 @@ LPPENDINGBIND FindPendingBinding( BYTE bKind, BYTE bController, short iIndex, co
 	return NULL;
 }
 
-// Drop records that no longer describe what's in the config.
-// Called after the dialog copies its version over the live one: a slot the user rebound or
-// cleared must not get quietly reattached to its old device when that device turns up.
 void RevalidatePendingBindings()
 {
 	for( size_t i = 0; i < g_vPendingBinds.size(); )
@@ -173,8 +154,6 @@ void RevalidatePendingBindings()
 	}
 }
 
-	// Route a config line for an unbound assignment into a stream of its own, keyed by the
-	// device identity we remembered when the config was read.
 static void AppendOrphanLine( const PENDINGBIND &pb, LPCSTR pszLine )
 {
 	for( size_t i = 0; i < g_vOrphanStreams.size(); ++i )
@@ -197,9 +176,6 @@ static void AppendOrphanLine( const PENDINGBIND &pb, LPCSTR pszLine )
 	g_vOrphanStreams.push_back( os );
 }
 
-// Try to bind everything that was waiting on a device that wasn't connected.
-// Returns true if at least one assignment came alive, so the caller knows whether it's worth
-// reinitialising anything downstream.
 bool ResolvePendingBindings()
 {
 	bool fResolved = false;
@@ -208,9 +184,7 @@ bool ResolvePendingBindings()
 	{
 		const PENDINGBIND &pb = g_vPendingBinds[i];
 
-		// Prefer the exact instance, but fall back to the product name: a controller that
-		// reconnects (particularly over Bluetooth) can come back under a different instance
-		// GUID, and the user still means "that gamepad".
+		// Bluetooth pads can come back under a new instance GUID
 		int found = FindDeviceinList( pb.guidInstance );
 		if( found == -1 )
 			found = FindDeviceinList( pb.szProductName, pb.bProductCounter, true );
@@ -396,13 +370,6 @@ bool ProcessKey( DWORD dwKey, DWORD dwSection, LPCSTR pszLine, LPTSTR pszFFDevic
 				g_ivConfig->fDisplayShortPop = (atoi(pszLine) != 0);
 			else
 				g_strEmuInfo.fDisplayShortPop = (atoi(pszLine) != 0);
-		break;
-
-	case CHK_SUBFRAMETAPS:
-		// No UI for this one; it's here so the behaviour can be turned off without a rebuild
-		// if it ever feels wrong. See LatchSubFrameTaps() in DirectInput.cpp.
-		if (dwSection == CHK_GENERAL)
-			g_bSubFrameTaps = (atoi(pszLine) != 0);
 		break;
 
 	case CHK_MEMPAK:
@@ -599,7 +566,7 @@ bool ProcessKey( DWORD dwKey, DWORD dwSection, LPCSTR pszLine, LPTSTR pszFFDevic
 		{
 			int controlnum = 0, buttonID = 0;
 			BUTTON btnWorking;
-			bool fDeferred = false;		// device isn't connected; bind it later if it turns up
+			bool fDeferred = false;
 
 			ZeroMemory(&btnWorking, sizeof(btnWorking));
 
@@ -653,12 +620,6 @@ bool ProcessKey( DWORD dwKey, DWORD dwSection, LPCSTR pszLine, LPTSTR pszFFDevic
 					}
 					else
 					{
-						// The device this assignment names isn't connected right now. Keep the
-						// assignment (with no device, so it just reads as unpressed) and note
-						// what it was after, so that plugging the controller in later finishes
-						// the job rather than requiring the emulator to be restarted.
-						// gGUID is deliberately left alone here: the rest of this device's
-						// block needs it to record the same device.
 						DebugWrite(_T("ProcessKey: no device in g_devList for %s %d, deferring binding\n"), pszDeviceName, bDeviceNr);
 						btnWorking.parentDevice = NULL;
 						if (bIsInterface)
@@ -673,12 +634,7 @@ bool ProcessKey( DWORD dwKey, DWORD dwSection, LPCSTR pszLine, LPTSTR pszFFDevic
 
 			if (pShortcuts)
 			{
-				// bounds check on controlnum and buttonID.
-				// controlnum -1 is the mouselock shortcut and is the one case where buttonID
-				// is ignored; anything else has to be a real player and a real shortcut slot.
-				// This used to be guarded by "controlnum == -1 && buttonID != 0", which meant
-				// the range check never ran for an out-of-range controlnum and a hand-edited
-				// config could write past the end of g_scShortcuts.Player.
+				// controlnum -1 is the mouselock shortcut
 				if ( controlnum != -1 && ((controlnum < 0) || (controlnum > 3) || (buttonID < 0) || (buttonID >= SC_TOTAL)) )
 				{
 					gGUID = GUID_NULL;	// since we may have cached an invalid GUID, invalidate it
@@ -734,7 +690,7 @@ bool ProcessKey( DWORD dwKey, DWORD dwSection, LPCSTR pszLine, LPTSTR pszFFDevic
 		{
 			int controlnum = 0;
 			MODIFIER modWorking;
-			bool fDeferred = false;		// device isn't connected; bind it later if it turns up
+			bool fDeferred = false;
 
 			ZeroMemory(&modWorking, sizeof(modWorking));
 
@@ -786,8 +742,6 @@ bool ProcessKey( DWORD dwKey, DWORD dwSection, LPCSTR pszLine, LPTSTR pszFFDevic
 					}
 					else
 					{
-						// See the matching comment in CHK_BUTTON: keep the modifier, remember
-						// the device it wants, and bind it if that device shows up later.
 						DebugWrite(_T("ProcessKey: no device in g_devList for %s %d, deferring modifier\n"), pszDeviceName, bDeviceNr);
 						modWorking.btnButton.parentDevice = NULL;
 						if (bIsInterface)
@@ -1033,8 +987,6 @@ void FormatShortcutsBlock(FILE * fFile, bool bIsINI)
 			}
 			else if (g_ivConfig->Shortcuts.Player[i].aButtons[j].bBtnType != DT_UNASSIGNED)
 			{
-				// waiting on a device that isn't plugged in: write it back out under that
-				// device rather than dropping it on the floor
 				LPPENDINGBIND pb = FindPendingBinding( PB_SHORTCUT, (BYTE)i, (short)j, g_ivConfig->Shortcuts.Player[i].aButtons[j] );
 
 				if (pb)
@@ -1592,7 +1544,6 @@ bool StoreConfigToINI()
 	fputs("\n[" STRING_INI_GENERAL "]\n", fFile);
 	fprintf(fFile, STRING_INI_LANGUAGE "=%d\n", g_ivConfig->Language);
 	fprintf(fFile, STRING_INI_SHOWMESSAGES "=%d\n", (int)(g_ivConfig->fDisplayShortPop));
-	fprintf(fFile, STRING_INI_SUBFRAMETAPS "=%d\n", (int)g_bSubFrameTaps);
 
 	// Folders
 	fputs("\n[" STRING_INI_FOLDERS "]\n", fFile);
@@ -1705,7 +1656,7 @@ bool LoadConfigFromINI()
 		return false;
 	}
 	
-	ClearPendingBindings();		// whatever was waiting on a device refers to the old bindings
+	ClearPendingBindings();
 
 	for (int i = 0; i < 4; i++)
 		SetControllerDefaults( &(g_pcControllers[i]) );
@@ -1897,9 +1848,7 @@ void DumpStreams(FILE * fFile, string strMouse, string strDevs[], string strNull
 		fputs("# NOT ASSIGNED\n", fFile);
 		if (bIsINI)
 		{
-			// Blank name and number as well as the null GUID: the reader carries the last
-			// device name it saw across blocks, so without these an unassigned entry would
-			// look like it belonged to whichever device happened to be written before it.
+			// the reader carries the last device name across blocks
 			fprintf(fFile, STRING_INI_DINPUTNAME "=\n");
 			fprintf(fFile, STRING_INI_DINPUTNR "=00\n");
 			char szGUID[DEFAULT_BUFFER];
@@ -1924,10 +1873,7 @@ void DumpStreams(FILE * fFile, string strMouse, string strDevs[], string strNull
 						fprintf(fFile, "# %s %d\n", szANSIBuf, g_devList[i].bProductCounter);
 					else
 						fprintf(fFile, "# %s\n", szANSIBuf);
-					// Name and number first, then the GUID: reading a name or number line
-					// clears the cached GUID, so the GUID has to come last to survive. Both
-					// are written so a controller that comes back under a new instance GUID
-					// (bluetooth does this) can still be matched by name.
+					// GUID last: reading a name or number line clears the cached GUID
 					fprintf(fFile, STRING_INI_DINPUTNAME "=%s\n", szANSIBuf);
 					fprintf(fFile, STRING_INI_DINPUTNR "=%02X\n", g_devList[i].bProductCounter);
 					char szGUID[DEFAULT_BUFFER];
@@ -1943,8 +1889,6 @@ void DumpStreams(FILE * fFile, string strMouse, string strDevs[], string strNull
 			}
 	}
 
-	// Assignments whose device isn't connected. Without this, saving the config while a
-	// controller is unplugged would quietly erase every binding that used it.
 	for (size_t i = 0; i < g_vOrphanStreams.size(); i++)
 	{
 		TCHAR_TO_CHAR( szANSIBuf, g_vOrphanStreams[i].szProductName, DEFAULT_BUFFER );
@@ -1954,7 +1898,6 @@ void DumpStreams(FILE * fFile, string strMouse, string strDevs[], string strNull
 				fprintf(fFile, "# %s %d (not connected)\n", szANSIBuf, g_vOrphanStreams[i].bProductCounter);
 			else
 				fprintf(fFile, "# %s (not connected)\n", szANSIBuf);
-			// written even when blank, so a nameless entry doesn't inherit the previous block's
 			fprintf(fFile, STRING_INI_DINPUTNAME "=%s\n", szANSIBuf);
 			fprintf(fFile, STRING_INI_DINPUTNR "=%02X\n", g_vOrphanStreams[i].bProductCounter);
 			char szGUID[DEFAULT_BUFFER];
@@ -1969,7 +1912,7 @@ void DumpStreams(FILE * fFile, string strMouse, string strDevs[], string strNull
 		fputs(g_vOrphanStreams[i].strLines.c_str(), fFile);
 	}
 
-	g_vOrphanStreams.clear();	// one dump per [section]; don't leak lines into the next one
+	g_vOrphanStreams.clear();
 }
 
 void FormatControlsBlock(string * strMouse, string strDevs[], string * strNull, int i)
@@ -2002,9 +1945,6 @@ void FormatControlsBlock(string * strMouse, string strDevs[], string * strNull, 
 		}
 		else if (g_ivConfig->Controllers[i].aButton[j].bBtnType != DT_UNASSIGNED)
 		{
-			// No device: either it's still waiting for one that isn't plugged in, in which
-			// case we write it back out under that device so the assignment survives, or it's
-			// genuinely broken and there's nothing useful we can record.
 			LPPENDINGBIND pb = FindPendingBinding( PB_BUTTON, (BYTE)i, (short)j, g_ivConfig->Controllers[i].aButton[j] );
 
 			if (pb)
@@ -2052,7 +1992,7 @@ void FormatModifiersBlock(string * strMouse, string strDevs[], string * strNull,
 						break;
 					}
 		}
-		else // no device: either waiting on one that isn't plugged in, or genuinely unbound
+		else
 		{
 			char szBuf[DEFAULT_BUFFER];
 			sprintf(szBuf, STRING_INI_MODIFIER "=%d %02X %d %d %d %d %d %08X\n", i, g_ivConfig->Controllers[i].pModifiers[j].btnButton.bOffset, 
