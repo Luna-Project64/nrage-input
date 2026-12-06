@@ -50,19 +50,19 @@ add_compile_options(
 # add_compile_options($<$<CONFIG:Release>:-flto=thin>)
 
 add_custom_command(
-    OUTPUT ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/NRage_Input_V2.res
+    OUTPUT ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/NRage_Input_V2.4.res
     COMMAND env ASAN_OPTIONS=detect_leaks=0 ${DOWS}/wrc
         -DIDC_STATIC=-1
         -I${SRC_DIR}
         -I${DOWS}/include
         -I${DOWS}/idl
-        -o ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/NRage_Input_V2.res
+        -o ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/NRage_Input_V2.4.res
         ${SRC_DIR}/NRagePluginV2.rc
     DEPENDS ${SRC_DIR}/NRagePluginV2.rc ${SRC_DIR}/resource.h
     COMMENT "Compiling NRagePluginV2.rc with wrc"
     VERBATIM
 )
-add_custom_target(nrage_res ALL DEPENDS ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/NRage_Input_V2.res)
+add_custom_target(nrage_res ALL DEPENDS ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/NRage_Input_V2.4.res)
 
 set(NRAGE_SOURCES
     ${SRC_DIR}/Debug.cpp
