@@ -18,8 +18,8 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 
 set(CMAKE_BUILD_RPATH_USE_ORIGIN ON)
-set(CMAKE_INSTALL_RPATH "$ORIGIN/../../../rt")
-set(CMAKE_BUILD_RPATH "$ORIGIN/../../../rt")
+set(CMAKE_INSTALL_RPATH "$ORIGIN/../../rt")
+set(CMAKE_BUILD_RPATH "$ORIGIN/../../rt")
 set(CMAKE_BUILD_WITH_INSTALL_RPATH TRUE)
 
 # Optional: keep the source tree clean by using an out-of-source build.
