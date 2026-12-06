@@ -27,13 +27,9 @@ if("${CMAKE_SOURCE_DIR}" STREQUAL "${CMAKE_BINARY_DIR}")
     message(WARNING "In-source build detected. It is recommended to build in a separate directory.")
 endif()
 
-# Root of the NRage_Input_V2.4 source tree (one level up from linux/).
 get_filename_component(SRC_ROOT ${CMAKE_SOURCE_DIR}/.. ABSOLUTE)
 set(SRC_DIR ${SRC_ROOT})
 
-# Windows-compatibility environment (headers + import libraries) used to
-# build the Windows flavor of the plugin (as in projects/msvc/NRage_Input_V2.4.sln)
-# natively on Linux.
 set(DOWS ${CMAKE_SOURCE_DIR}/dows-release)
 
 add_compile_options(
@@ -53,9 +49,21 @@ add_compile_options(
 # TODO: enable LTO for Release when ready.
 # add_compile_options($<$<CONFIG:Release>:-flto=thin>)
 
-# ---------------------------------------------------------------------------
-# Source files (taken from Build/MSVC12/NRage_Input_V2.vcxproj)
-# ---------------------------------------------------------------------------
+add_custom_command(
+    OUTPUT ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/NRage_Input_V2.res
+    COMMAND env ASAN_OPTIONS=detect_leaks=0 ${DOWS}/wrc
+        -DIDC_STATIC=-1
+        -I${SRC_DIR}
+        -I${DOWS}/include
+        -I${DOWS}/idl
+        -o ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/NRage_Input_V2.res
+        ${SRC_DIR}/NRagePluginV2.rc
+    DEPENDS ${SRC_DIR}/NRagePluginV2.rc ${SRC_DIR}/resource.h
+    COMMENT "Compiling NRagePluginV2.rc with wrc"
+    VERBATIM
+)
+add_custom_target(nrage_res ALL DEPENDS ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/NRage_Input_V2.res)
+
 set(NRAGE_SOURCES
     ${SRC_DIR}/Debug.cpp
     ${SRC_DIR}/DirectInput.cpp
@@ -74,8 +82,7 @@ set(NRAGE_SOURCES
 add_library(NRage_Input_V2 SHARED ${NRAGE_SOURCES})
 
 set_target_properties(NRage_Input_V2 PROPERTIES
-    PREFIX ""
-    OUTPUT_NAME "NRage_Input_V2"
+    OUTPUT_NAME "NRage_Input_V2.4"
 )
 
 target_compile_definitions(NRage_Input_V2 PRIVATE
@@ -105,3 +112,5 @@ target_link_libraries(NRage_Input_V2 PRIVATE
 
 target_link_options(NRage_Input_V2 PRIVATE
     "-Wl,--version-script=${CMAKE_SOURCE_DIR}/nrage.sym")
+
+add_dependencies(NRage_Input_V2 nrage_res)
