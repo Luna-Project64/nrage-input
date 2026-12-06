@@ -2,14 +2,23 @@ PARALLEL_RSP_1.0 {
   global:
     CloseDLL;
     DllConfig;
+    DllAbout;
+    DllTest;
     DoRspCycles;
     GetDllInfo;
     InitiateRSP;
-    LunaGetRspYieldedOnSemaphore;
-    PluginLoaded;
+    RomOpen;
     RomClosed;
+    PluginLoaded;
     SetSettingInfo;
     SetSettingInfo2;
+    LunaSetExCommandHandler;
+    InitiateControllers;
+    GetKeys;
+    ControllerCommand;
+    ReadController;
+    WM_KeyDown;
+    WM_KeyUp;
   local:
     *;
 };
