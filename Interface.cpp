@@ -311,7 +311,7 @@ INT_PTR CALLBACK MainDlgProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 			SendMessage( hDlgItem, CB_SETITEMDATA, j, 0 );
 
 			GetModuleFileName( NULL, szBuffer, MAX_PATH );
-			pSlash = _tcsrchr( szBuffer, '\\' );
+			pSlash = _tcsrchr( szBuffer, PATH_SLASH );
 			_tcscpy(pSlash + 1, _T("NRage-Language-*.dll"));
 
 			// Search for any file available called NRage-Language-XXXX.dll (where X is numbers)
@@ -2355,7 +2355,7 @@ INT_PTR CALLBACK MemPakProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam 
 			SendMessage( hDlgItem, LB_RESETCONTENT, 0, 0 );
 			SendFilestoList( hDlgItem, FILIST_MEM );
 
-			if( pszMemPakFile[1] == ':' || ( pszMemPakFile[1] == '\\' && pszMemPakFile[0] == '\\' ))
+			if( IsAbsolutePath( pszMemPakFile ))
 			{
 				GetDirectory( szBuffer, DIRECTORY_MEMPAK );
 				i = lstrlen( szBuffer );
@@ -2368,7 +2368,7 @@ INT_PTR CALLBACK MemPakProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam 
 			}
 
 			j = -1;
-			if( !( pszMemPakFile[1] == ':' || ( pszMemPakFile[1] == '\\' && pszMemPakFile[0] == '\\' )) )
+			if( !IsAbsolutePath( pszMemPakFile ))
 			{
 				i = SendMessage( hDlgItem, LB_FINDSTRINGEXACT, (WPARAM)(-1), (LPARAM)pszMemPakFile );
 				if( i != LB_ERR )
@@ -3164,7 +3164,7 @@ INT_PTR CALLBACK FoldersDialogProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM 
 		// MemPak Directory
 		lstrcpyn(szBuffer, g_aszDefFolders[DIRECTORY_MEMPAK], MAX_PATH);
 
-		if( szBuffer[0] != 0 && ( szBuffer[1] == ':' || ( szBuffer[1] == '\\' &&  szBuffer[0] == '\\' )))
+		if( szBuffer[0] != 0 && IsAbsolutePath( szBuffer ))
 		{
 
 			CheckDlgButton( hDlg, IDC_MEMPAK_ABS, BST_CHECKED );
@@ -3173,7 +3173,7 @@ INT_PTR CALLBACK FoldersDialogProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM 
 			if( !_tcsncmp( szBuffer, szApplication, i ))
 			{
 				TCHAR *pcSub = &szBuffer[i];
-				pcSlash = _tcsrchr( pcSub, _T('\\') );
+				pcSlash = _tcsrchr( pcSub, PATH_SLASH );
 				if( pcSlash && ( pcSlash[1] == '\0' )) *pcSlash = '\0';
 				SendMessage( GetDlgItem( hDlg, IDC_MEMPAK_REL_EDIT ), WM_SETTEXT, 0, (LPARAM)pcSub );
 			}
@@ -3192,14 +3192,14 @@ INT_PTR CALLBACK FoldersDialogProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM 
 
 
 		GetDirectory( szBuffer, DIRECTORY_MEMPAK );
-		pcSlash = _tcsrchr( szBuffer, '\\' );
+		pcSlash = _tcsrchr( szBuffer, PATH_SLASH );
 		if( pcSlash && ( pcSlash[1] == '\0' )) *pcSlash = '\0';
 		SendMessage( GetDlgItem( hDlg, IDC_MEMPAK_ABS_EDIT ), WM_SETTEXT, 0, (LPARAM)szBuffer );
 
 		// GBRom Directory
 		lstrcpyn(szBuffer, g_aszDefFolders[DIRECTORY_GBROMS], MAX_PATH);
 
-		if( szBuffer[0] != 0 && ( szBuffer[1] == _T(':') || ( szBuffer[1] == _T('\\') &&  szBuffer[0] == _T('\\') )))
+		if( szBuffer[0] != 0 && IsAbsolutePath( szBuffer ))
 		{
 			CheckDlgButton( hDlg, IDC_GBROM_ABS, BST_CHECKED );
 
@@ -3207,7 +3207,7 @@ INT_PTR CALLBACK FoldersDialogProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM 
 			if( !_tcsncmp( szBuffer, szApplication, i ))
 			{
 				TCHAR *pcSub = &szBuffer[i];
-				pcSlash = _tcsrchr( pcSub, _T('\\') );
+				pcSlash = _tcsrchr( pcSub, PATH_SLASH );
 				if( pcSlash && ( pcSlash[1] == '\0' )) *pcSlash = '\0';
 				SendMessage( GetDlgItem( hDlg, IDC_GBROM_REL_EDIT ), WM_SETTEXT, 0, (LPARAM)szBuffer );
 			}
@@ -3225,7 +3225,7 @@ INT_PTR CALLBACK FoldersDialogProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM 
 		}
 
 		GetDirectory( szBuffer, DIRECTORY_GBROMS );
-		pcSlash = _tcsrchr( szBuffer, _T('\\') );
+		pcSlash = _tcsrchr( szBuffer, PATH_SLASH );
 		if( pcSlash && ( pcSlash[1] == _T('\0') )) *pcSlash = '\0';
 		SendMessage( GetDlgItem( hDlg, IDC_GBROM_ABS_EDIT ), WM_SETTEXT, 0, (LPARAM)szBuffer );
 
@@ -3242,7 +3242,7 @@ INT_PTR CALLBACK FoldersDialogProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM 
 		}
 		else
 		{
-			if( szBuffer[0] != 0 && ( szBuffer[1] == _T(':') || ( szBuffer[1] == _T('\\') &&  szBuffer[0] == _T('\\') )))
+			if( szBuffer[0] != 0 && IsAbsolutePath( szBuffer ))
 			{
 				CheckDlgButton( hDlg, IDC_GBSAVE_ABS, BST_CHECKED );
 
@@ -3250,7 +3250,7 @@ INT_PTR CALLBACK FoldersDialogProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM 
 				if( !_tcsncmp( szBuffer, szApplication, i ))
 				{
 					TCHAR *pcSub = &szBuffer[i];
-					pcSlash = _tcsrchr( pcSub, '\\' );
+					pcSlash = _tcsrchr( pcSub, PATH_SLASH );
 					if( pcSlash && ( pcSlash[1] == '\0' )) *pcSlash = '\0';
 					SendMessage( GetDlgItem( hDlg, IDC_GBSAVE_REL_EDIT ), WM_SETTEXT, 0, (LPARAM)szBuffer );
 				}
@@ -3270,7 +3270,7 @@ INT_PTR CALLBACK FoldersDialogProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM 
 
 
 		GetDirectory( szBuffer, DIRECTORY_GBSAVES );
-		pcSlash = _tcsrchr( szBuffer, _T('\\') );
+		pcSlash = _tcsrchr( szBuffer, PATH_SLASH );
 		if( pcSlash && ( pcSlash[1] == _T('\0') )) *pcSlash = '\0';
 		SendMessage( GetDlgItem( hDlg, IDC_GBSAVE_ABS_EDIT ), WM_SETTEXT, 0, (LPARAM)szBuffer );
 
@@ -3351,7 +3351,7 @@ INT_PTR CALLBACK FoldersDialogProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM 
 			}
 			else
 				SendMessage( GetDlgItem( hDlg, IDC_MEMPAK_REL_EDIT ), WM_GETTEXT, ARRAYSIZE(szBuffer), (LPARAM)szBuffer );
-			pcSlash = _tcsrchr( szBuffer, '\\' );
+			pcSlash = _tcsrchr( szBuffer, PATH_SLASH );
 			if( pcSlash && ( pcSlash[1] == '\0' ))
 				*pcSlash = '\0';
 
@@ -3367,7 +3367,7 @@ INT_PTR CALLBACK FoldersDialogProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM 
 			}
 			else
 				SendMessage( GetDlgItem( hDlg, IDC_GBROM_REL_EDIT ), WM_GETTEXT, ARRAYSIZE(szBuffer), (LPARAM)szBuffer );
-			pcSlash = _tcsrchr( szBuffer, '\\' );
+			pcSlash = _tcsrchr( szBuffer, PATH_SLASH );
 			if( pcSlash && ( pcSlash[1] == '\0' )) *pcSlash = '\0';
 
 			if( !lstrcmp( szBuffer, STRING_DEF_GBROMFILE ))
@@ -3386,7 +3386,7 @@ INT_PTR CALLBACK FoldersDialogProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM 
 					SendMessage( GetDlgItem( hDlg, IDC_GBSAVE_REL_EDIT ), WM_GETTEXT, ARRAYSIZE(szBuffer), (LPARAM)szBuffer );
 			}
 
-			pcSlash = _tcsrchr( szBuffer, _T('\\') );
+			pcSlash = _tcsrchr( szBuffer, PATH_SLASH );
 			if( pcSlash && ( pcSlash[1] == '\0' )) *pcSlash = '\0';
 
 			if( !lstrcmp( szBuffer, STRING_DEF_GBROMSAVE ))

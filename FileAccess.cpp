@@ -899,21 +899,21 @@ bool GetDirectory( LPTSTR pszDirectory, WORD wDirID )
 		bReturn = false;
 	}
 
-	if( pszDirectory[1] == ':' || ( pszDirectory[1] == '\\' && pszDirectory[0] == '\\' )) // Absolute Path( x: or \\ )
+	if( IsAbsolutePath( pszDirectory )) // Absolute Path
 		lstrcpyn( szBuffer, pszDirectory, MAX_PATH );
 	else
 	{
 		GetModuleFileName( NULL, szBuffer, MAX_PATH );
-		pSlash = _tcsrchr( szBuffer, '\\' );
+		pSlash = _tcsrchr( szBuffer, PATH_SLASH );
 		++pSlash;
 		lstrcpyn( pSlash, pszDirectory, MAX_PATH );
 	}
 	GetFullPathName( szBuffer, MAX_PATH, pszDirectory, &pSlash );
 
 	pSlash = &pszDirectory[lstrlen( pszDirectory ) - 1];
-	if( *pSlash != '\\' )
+	if( *pSlash != PATH_SLASH )
 	{
-		pSlash[1] = '\\';
+		pSlash[1] = PATH_SLASH;
 		pSlash[2] = '\0';
 	}
 
@@ -925,7 +925,7 @@ bool GetDirectory( LPTSTR pszDirectory, WORD wDirID )
 //	otherwise, it is concatenated with the known directory, such as mempak directory (type given by wDirID)
 void GetAbsoluteFileName( TCHAR *szAbsolute, const TCHAR *szFileName, const WORD wDirID )
 {
-	if( szFileName[1] == ':' || (szFileName[1] == '\\' && szFileName[0] == '\\'))
+	if( IsAbsolutePath( szFileName ))
 		lstrcpyn( szAbsolute, szFileName, MAX_PATH );
 	else
 	{
@@ -1063,7 +1063,7 @@ bool GetInitialBrowseDir( TCHAR *pszFileName, DWORD dwType )
 
 bool SaveLastBrowseDir( TCHAR *pszFileName, DWORD dwType )
 {
-	TCHAR *cSlash = _tcsrchr( pszFileName, _T('\\') );
+	TCHAR *cSlash = _tcsrchr( pszFileName, PATH_SLASH );
 	if( cSlash )
 	{
 		switch( dwType )
@@ -1076,7 +1076,7 @@ bool SaveLastBrowseDir( TCHAR *pszFileName, DWORD dwType )
 		case BF_SHORTCUTS:
 			*cSlash = '\0';
 			lstrcpyn(g_aszLastBrowse[dwType], pszFileName, MAX_PATH);
-			*cSlash = '\\';
+			*cSlash = PATH_SLASH;
 			return true;
 		default:
 			return false;
@@ -1157,10 +1157,10 @@ bool BrowseFile( HWND hDlg, TCHAR *pszFileName, DWORD dwType, bool fSave )
 		  *pcSlash;
 
 
-	if( pszFileName[1] == _T(':') || ( pszFileName[1] == _T('\\') && pszFileName[0] == _T('\\') ))
+	if( IsAbsolutePath( pszFileName ))
 	{
 		lstrcpyn( szInitialDir, pszFileName, ARRAYSIZE(szInitialDir) );
-		pcSlash = _tcsrchr( szInitialDir, _T('\\') );
+		pcSlash = _tcsrchr( szInitialDir, PATH_SLASH );
 		if( pcSlash )
 		{
 			*pcSlash = _T('\0');
@@ -1305,7 +1305,11 @@ bool StoreConfigToINI()
 			szFilename);
 	}
 
+#ifdef DOWS
+	_tcscat(szFilename, _T("/NRage.ini"));
+#else
 	_tcscat(szFilename, _T("\\NRage.ini"));
+#endif
 	FILE *fFile = _tfopen(szFilename, _T("wS"));	// write, optimize for sequential
 
 	if (!fFile)
@@ -1420,7 +1424,11 @@ bool LoadConfigFromINI()
 			szFilename);
 	}
 
+#ifdef DOWS
+	_tcscat(szFilename, _T("/NRage.ini"));
+#else
 	_tcscat(szFilename, _T("\\NRage.ini"));
+#endif
 	fFile = _tfopen(szFilename, _T("rS"));	// read, optimize for sequential
 
 	if (!fFile)
@@ -1476,7 +1484,11 @@ LANGID GetLanguageFromINI()
 			szFilename);
 	}
 
+#ifdef DOWS
+	_tcscat(szFilename, _T("/NRage.ini"));
+#else
 	_tcscat(szFilename, _T("\\NRage.ini"));
+#endif
 	fFile = _tfopen(szFilename, _T("rS"));	// read, optimize for sequential
 
 	if (!fFile)

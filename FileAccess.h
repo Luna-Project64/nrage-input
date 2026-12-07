@@ -28,6 +28,20 @@
 #include <string>
 using std::string;
 
+#ifdef DOWS
+#define PATH_SLASH _T('/')
+inline bool IsAbsolutePath( LPCTSTR pszPath )
+{
+	return pszPath && ( pszPath[0] == _T('/') );
+}
+#else
+#define PATH_SLASH _T('\\')
+inline bool IsAbsolutePath( LPCTSTR pszPath )
+{
+	return pszPath && ( pszPath[1] == ':' || ( pszPath[1] == _T('\\') && pszPath[0] == _T('\\') ));
+}
+#endif
+
 bool GetDirectory( LPTSTR pszDirectory, WORD wDirID );
 bool CheckFileExists( LPCTSTR FileName );
 void GetAbsoluteFileName( LPTSTR szAbsolute, LPCTSTR szFileName, const WORD wDirID );
