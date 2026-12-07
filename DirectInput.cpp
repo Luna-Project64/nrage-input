@@ -546,8 +546,13 @@ bool GetNControllerInput ( const int indexController, LPDWORD pdwData )
 bool InitDirectInput( HWND hWnd )
 {
 	//If we havent already got the DLL then lets load it
+#ifdef DOWS
+	if( g_hDirectInputDLL == NULL )
+		g_hDirectInputDLL = LoadLibrary( _T( "dinput.dll" ));
+#else
 	if( g_hDirectInputDLL == NULL )
 		g_hDirectInputDLL = LoadLibrary( _T( "dinput8.dll" ));
+#endif
 
 	//If we failed to load in the dll then spit out an error
 	if( g_hDirectInputDLL == NULL )

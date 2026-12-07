@@ -884,7 +884,9 @@ bool GetDirectory( LPTSTR pszDirectory, WORD wDirID )
 	case DIRECTORY_DLL:
 		if (GetModuleFileName(g_strEmuInfo.hinst, szBuffer, MAX_PATH))
 		{
+#ifndef DOWS
 			GetFullPathName( szBuffer, MAX_PATH, pszDirectory, &pSlash );
+#endif
 			*pSlash = 0;
 		}
 		break;

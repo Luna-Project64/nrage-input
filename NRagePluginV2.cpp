@@ -69,6 +69,27 @@ LPDIRECTINPUTDEVICE8 g_apFFDevice[4] = { NULL, NULL, NULL, NULL };					// added 
 LPDIRECTINPUTEFFECT  g_apdiEffect[4] = { NULL, NULL, NULL, NULL };					// array of handles for FF-Effects, one for each controller
 TCHAR g_pszThreadMessage[DEFAULT_BUFFER] = _T("");
 
+#ifdef DOWS
+#include <dlfcn.h>
+#include <stdlib.h>
+
+extern BOOL WINAPI DllMain( HINSTANCE hinst, DWORD reason, LPVOID reserved );
+
+extern "C" void dows_dll_register(const char* name, void* dllMain, HMODULE hm);
+
+__attribute__((visibility("hidden"))) IMAGE_DOS_HEADER __ImageBase;
+
+__attribute__((constructor))
+static void _enter()
+{
+    Dl_info info;
+    if (!dladdr((void *)_enter, &info))
+        abort();
+
+    dows_dll_register(info.dli_fname, (void*) DllMain, (HMODULE) &__ImageBase);
+}
+#endif
+
 BOOL APIENTRY DllMain( HINSTANCE hModule, DWORD  ul_reason_for_call, LPVOID lpReserved )
 {
 	switch ( ul_reason_for_call )
