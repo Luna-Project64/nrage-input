@@ -71,7 +71,13 @@ bool InitControllerPak( const int iControl )
 				  *pcFile;
 
 			GetAbsoluteFileName( szBuffer, g_pcControllers[iControl].szMempakFile, DIRECTORY_MEMPAK );
+#ifdef DOWS
+			// path is already absolute; just copy it and find the filename part
+			lstrcpyn( szFullPath, szBuffer, sizeof(szFullPath) / sizeof(TCHAR) );
+			pcFile = _tcsrchr( szFullPath, PATH_SLASH );
+#else
 			GetFullPathName( szBuffer, sizeof(szFullPath) / sizeof(TCHAR), szFullPath, &pcFile );
+#endif
 
 			bool isNewfile = !CheckFileExists( szBuffer );
 

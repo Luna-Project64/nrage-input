@@ -3347,7 +3347,11 @@ INT_PTR CALLBACK FoldersDialogProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM 
 			if( IsDlgButtonChecked( hDlg, IDC_MEMPAK_ABS ) == BST_CHECKED )
 			{
 				SendMessage( GetDlgItem( hDlg, IDC_MEMPAK_ABS_EDIT ), WM_GETTEXT, ARRAYSIZE(szApplication), (LPARAM)szApplication );
+#ifdef DOWS
+				lstrcpyn( szBuffer, szApplication, ARRAYSIZE(szBuffer) ); // path is already absolute; only normalization needed on Windows
+#else
 				GetFullPathName( szApplication, ARRAYSIZE(szBuffer), szBuffer, &pcSlash );
+#endif
 			}
 			else
 				SendMessage( GetDlgItem( hDlg, IDC_MEMPAK_REL_EDIT ), WM_GETTEXT, ARRAYSIZE(szBuffer), (LPARAM)szBuffer );
@@ -3363,7 +3367,11 @@ INT_PTR CALLBACK FoldersDialogProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM 
 			if( IsDlgButtonChecked( hDlg, IDC_GBROM_ABS ) == BST_CHECKED )
 			{
 				SendMessage( GetDlgItem( hDlg, IDC_GBROM_ABS_EDIT ), WM_GETTEXT, ARRAYSIZE(szApplication), (LPARAM)szApplication );
+#ifdef DOWS
+				lstrcpyn( szBuffer, szApplication, ARRAYSIZE(szBuffer) ); // path is already absolute; only normalization needed on Windows
+#else
 				GetFullPathName( szApplication, ARRAYSIZE(szBuffer), szBuffer, &pcSlash );
+#endif
 			}
 			else
 				SendMessage( GetDlgItem( hDlg, IDC_GBROM_REL_EDIT ), WM_GETTEXT, ARRAYSIZE(szBuffer), (LPARAM)szBuffer );
@@ -3380,7 +3388,11 @@ INT_PTR CALLBACK FoldersDialogProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM 
 				if( IsDlgButtonChecked( hDlg, IDC_GBSAVE_ABS ) == BST_CHECKED )
 				{
 					SendMessage( GetDlgItem( hDlg, IDC_GBSAVE_ABS_EDIT ), WM_GETTEXT, ARRAYSIZE(szApplication), (LPARAM)szApplication );
+#ifdef DOWS
+					lstrcpyn( szBuffer, szApplication, ARRAYSIZE(szBuffer) ); // path is already absolute; only normalization needed on Windows
+#else
 					GetFullPathName( szApplication, ARRAYSIZE(szBuffer), szBuffer, &pcSlash );
+#endif
 				}
 				else
 					SendMessage( GetDlgItem( hDlg, IDC_GBSAVE_REL_EDIT ), WM_GETTEXT, ARRAYSIZE(szBuffer), (LPARAM)szBuffer );

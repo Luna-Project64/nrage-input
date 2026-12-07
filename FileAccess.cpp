@@ -884,10 +884,17 @@ bool GetDirectory( LPTSTR pszDirectory, WORD wDirID )
 	case DIRECTORY_DLL:
 		if (GetModuleFileName(g_strEmuInfo.hinst, szBuffer, MAX_PATH))
 		{
-#ifndef DOWS
+#ifdef DOWS
+			// module path is already absolute; just strip the filename
+			pSlash = _tcsrchr( szBuffer, PATH_SLASH );
+			if (pSlash)
+				*pSlash = 0;
+			else
+				pszDirectory[0] = 0;
+#else
 			GetFullPathName( szBuffer, MAX_PATH, pszDirectory, &pSlash );
-#endif
 			*pSlash = 0;
+#endif
 		}
 		break;
 	case DIRECTORY_APPLICATION:
@@ -908,7 +915,9 @@ bool GetDirectory( LPTSTR pszDirectory, WORD wDirID )
 		++pSlash;
 		lstrcpyn( pSlash, pszDirectory, MAX_PATH );
 	}
+#ifndef DOWS
 	GetFullPathName( szBuffer, MAX_PATH, pszDirectory, &pSlash );
+#endif
 
 	pSlash = &pszDirectory[lstrlen( pszDirectory ) - 1];
 	if( *pSlash != PATH_SLASH )
