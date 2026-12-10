@@ -26,8 +26,6 @@
 
 #include <dinput.h>
 
-#include <set>
-
 extern LPDIRECTINPUT8 g_pDIHandle;
 
 
@@ -37,12 +35,18 @@ bool PrepareInputDevices();
 void InitMouse();
 void GetDeviceDatas();
 bool GetNControllerInput ( const int indexController, LPDWORD pdwData );
+void NeutralizeDeviceState( DEVICE &device );
 
-struct MakeDeviceCtx
-{
-	bool acquired = false;
-	std::set<DWORD> data;
-};
+#define DEVICE_SETTLE_MS		250
+#define REACQUIRE_INTERVAL_MS	250
+#define ACQUIRE_MAX_RETRIES		8
+#define HOTPLUG_DEBOUNCE_MS		400
+
+void UpdateDeviceUsage();
+
+void StartDeviceWatcher();
+void StopDeviceWatcher();
+void RescanInputDevices();
 
 BOOL CALLBACK EnumMakeDeviceList( LPCDIDEVICEINSTANCE lpddi, LPVOID pvRef );
 

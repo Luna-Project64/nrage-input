@@ -29,7 +29,12 @@
 #include "DirectInput.h"
 #include "XInputController.h"
 #include "Luna.h"
+#include "FileAccess.h"
 #include <math.h>
+#include <atomic>
+#include <cfgmgr32.h>
+#include <initguid.h>
+#include <hidclass.h>
 
 #ifndef min
 #define min(a, b) ((a) < (b) ? (a) : (b))
@@ -41,6 +46,8 @@
 
 // ProtoTypes //
 HRESULT AcquireDevice( LPDIRECTINPUTDEVICE8 lpDirectInputDevice );
+BOOL CALLBACK EnumSetObjectsAxis( LPCDIDEVICEOBJECTINSTANCE lpddoi, LPVOID pvRef );
+static void PollDeviceHotplug();
 
 // global Variables //
 LPDIRECTINPUT8  g_pDIHandle = NULL;													// Base DirectInput8-Handle
@@ -52,54 +59,122 @@ LPDIRECTINPUT8  g_pDIHandle = NULL;													// Base DirectInput8-Handle
 // DIMOUSESTATE2 g_msMouseState = { 0, 0, 0 };											// Store our mouse state data between reads (because every time we read data, it resets the device data)
 		// moved to g_sysMouse.stateAs...
 
+inline bool IsGamePadDevType( DWORD dwDevType )
+{
+	BYTE bType = LOBYTE( dwDevType );
+	return ( bType != DI8DEVTYPE_KEYBOARD ) && ( bType != DI8DEVTYPE_MOUSE );
+}
+
+void NeutralizeDeviceState( DEVICE &device )
+{
+	ZeroMemory( &device.stateAs, sizeof(DEVICE::INPUTSTATE) );
+
+	if( IsGamePadDevType( device.dwDevType ))
+		FillMemory( device.stateAs.joyState.rgdwPOV, sizeof(device.stateAs.joyState.rgdwPOV), 0xFF ); // -1 is neutral
+}
+
+static bool ReacquireDevice( DEVICE &device )
+{
+	DWORD dwNow = GetTickCount();
+
+	if( device.fAcquireThrottled && (LONG)( dwNow - device.dwNextAcquire ) < 0 )
+		return false;
+
+	if( FAILED( AcquireDevice( device.didHandle )))
+	{
+		device.dwNextAcquire = dwNow + REACQUIRE_INTERVAL_MS;
+		device.fAcquireThrottled = true;
+		return false;
+	}
+
+	device.fAcquireThrottled = false;
+
+	if( IsGamePadDevType( device.dwDevType ))
+	{
+		// a reconnected pad can report axes in its default range until they're set again
+		device.didHandle->Unacquire();
+		device.didHandle->EnumObjects( EnumSetObjectsAxis, device.didHandle, DIDFT_AXIS );
+
+		if( FAILED( AcquireDevice( device.didHandle )))
+		{
+			device.dwNextAcquire = dwNow + REACQUIRE_INTERVAL_MS;
+			device.fAcquireThrottled = true;
+			return false;
+		}
+
+		device.dwSettleTime = dwNow + DEVICE_SETTLE_MS;
+		device.fSettling = true;
+	}
+
+	DebugWrite( _T("Acquired device %s\n"), device.szProductName );
+	return true;
+}
+
+static void ReadDeviceState( DEVICE &device )
+{
+	if( !device.didHandle )
+	{
+		device.fAcquired = false;
+		NeutralizeDeviceState( device );
+		return;
+	}
+
+	if( !device.fInUse )
+		return;
+
+	HRESULT hr = device.didHandle->Poll();
+
+	if( FAILED( hr ))
+	{
+		device.fAcquired = false;
+		if( !ReacquireDevice( device ))
+		{
+			NeutralizeDeviceState( device );
+			return;
+		}
+	}
+
+	switch( LOBYTE( device.dwDevType ))
+	{
+	case DI8DEVTYPE_KEYBOARD:
+		hr = device.didHandle->GetDeviceState( sizeof(device.stateAs.rgbButtons), device.stateAs.rgbButtons );
+		break;
+	case DI8DEVTYPE_MOUSE:
+		hr = device.didHandle->GetDeviceState( sizeof(device.stateAs.mouseState), &device.stateAs.mouseState );
+		break;
+	default:
+		hr = device.didHandle->GetDeviceState( sizeof(device.stateAs.joyState), &device.stateAs.joyState );
+	}
+
+	if( FAILED( hr ))
+	{
+		device.fAcquired = false;
+		NeutralizeDeviceState( device );
+		return;
+	}
+
+	device.fAcquired = true;
+
+	if( device.fSettling )
+	{
+		if( (LONG)( GetTickCount() - device.dwSettleTime ) < 0 )
+			NeutralizeDeviceState( device );
+		else
+			device.fSettling = false;
+	}
+}
+
 // Update device data tables (so we only have to poll and read the devices once).  This is called by GetKeys and ReadController.
 void GetDeviceDatas()
 {
-	HRESULT hr;
+	PollDeviceHotplug();
 
 	if( g_sysMouse.didHandle )
-	{
-		hr = g_sysMouse.didHandle->Poll();
-
-		if( FAILED( hr ))
-			AcquireDevice( g_sysMouse.didHandle ); // we'll try again next time
-
-		hr = g_sysMouse.didHandle->GetDeviceState( sizeof(DIMOUSESTATE2), &g_sysMouse.stateAs.mouseState );
-
-		if( FAILED( hr ))
-			ZeroMemory( &g_sysMouse.stateAs.mouseState, sizeof(DIMOUSESTATE2) );
-	}
+		ReadDeviceState( g_sysMouse );
 
 	// need to just poll every damn device we're using
 	for( int i = 0; i < g_nDevices; i++ )
-	{
-		if( g_devList[i].didHandle )
-		{
-			if( FAILED( g_devList[i].didHandle->Poll() ))
-				AcquireDevice( g_devList[i].didHandle ); // we'll try again next time
-		
-			switch (LOBYTE(g_devList[i].dwDevType))
-			{
-			case DI8DEVTYPE_KEYBOARD:
-				hr = g_devList[i].didHandle->GetDeviceState( sizeof(g_devList[i].stateAs.rgbButtons), g_devList[i].stateAs.rgbButtons );
-				break;
-			case DI8DEVTYPE_MOUSE:
-				hr = g_devList[i].didHandle->GetDeviceState( sizeof(g_devList[i].stateAs.mouseState), &g_devList[i].stateAs.mouseState );
-				break;
-			default:
-				hr = g_devList[i].didHandle->GetDeviceState( sizeof(g_devList[i].stateAs.joyState), &g_devList[i].stateAs.joyState );
-			}
-		}
-		else
-			hr = DIERR_NOTACQUIRED;
-
-		if( hr == DIERR_NOTACQUIRED ) // changed this because in the rare condition that we lose input between polling and GetDeviceState we don't want to reset our current controls --rabid
-		{
-			ZeroMemory( &g_devList[i].stateAs.joyState, sizeof(DEVICE::INPUTSTATE));
-			if (g_devList[i].dwDevType != DI8DEVTYPE_KEYBOARD && g_devList[i].dwDevType != DI8DEVTYPE_MOUSE)
-				FillMemory( g_devList[i].stateAs.joyState.rgdwPOV, sizeof(g_devList[i].stateAs.joyState.rgdwPOV), 0xFF ); // g_devList[i].stateAs.joyState.rgdwPOV = -1; // -1 is neutral
-		}	
-	}
+		ReadDeviceState( g_devList[i] );
 }
 
 // hacked up piece of shit, but it works
@@ -360,6 +435,10 @@ bool GetNControllerInput ( const int indexController, LPDWORD pdwData )
 		bool fNegInput = (( i == 1 ) || ( i == 2 )); // Input has to be negated
 
 		BUTTON btnButton = pcController->aButton[PF_APADR + pcController->bAxisSet * 4 + i];
+
+		if( !btnButton.parentDevice )	// assigned to a device that isn't connected
+			continue;
+
 		LPLONG plRawState = (LPLONG)&btnButton.parentDevice->stateAs.joyState;
 		
 		switch( btnButton.bBtnType )
@@ -619,7 +698,7 @@ void FreeDirectInput ()
 	ZeroMemory( g_apdiEffect, sizeof(g_apdiEffect) );
 
 	// release FF devices
-	for( i = 0; i << ARRAYSIZE(g_apFFDevice); ++i )
+	for( i = 0; i < ARRAYSIZE(g_apFFDevice); ++i )
 		ReleaseDevice( g_apFFDevice[i] );
 	ZeroMemory( g_apFFDevice, sizeof(g_apFFDevice) );
 
@@ -653,7 +732,7 @@ void FreeDirectInput ()
 inline HRESULT AcquireDevice( LPDIRECTINPUTDEVICE8 lpDirectInputDevice )
 {
 	HRESULT hResult = lpDirectInputDevice->Acquire();
-	while( hResult == DIERR_INPUTLOST )
+	for( int iRetry = 0; hResult == DIERR_INPUTLOST && iRetry < ACQUIRE_MAX_RETRIES; ++iRetry )
 		hResult = lpDirectInputDevice->Acquire();
 	if( SUCCEEDED( hResult ))
 		lpDirectInputDevice->Poll();
@@ -1028,6 +1107,44 @@ DWORD CountControllerStructDevs( CONTROLLER *pController )
 }
 
 
+void UpdateDeviceUsage()
+{
+	int i, j;
+
+	for( i = 0; i < g_nDevices; ++i )
+		g_devList[i].fInUse = false;
+	g_sysMouse.fInUse = false;
+
+	for( i = 0; i < ARRAYSIZE( g_pcControllers ); ++i )
+	{
+		if( !g_pcControllers[i].fPlugged )
+			continue;
+
+		for( j = 0; j < ARRAYSIZE( g_pcControllers[i].aButton ); ++j )
+			if( g_pcControllers[i].aButton[j].parentDevice )
+				g_pcControllers[i].aButton[j].parentDevice->fInUse = true;
+
+		for( j = 0; j < g_pcControllers[i].nModifiers; ++j )
+			if( g_pcControllers[i].pModifiers[j].btnButton.parentDevice )
+				g_pcControllers[i].pModifiers[j].btnButton.parentDevice->fInUse = true;
+	}
+
+	for( i = 0; i < ARRAYSIZE( g_scShortcuts.Player ); ++i )
+		for( j = 0; j < SC_TOTAL; ++j )
+			if( g_scShortcuts.Player[i].aButtons[j].parentDevice )
+				g_scShortcuts.Player[i].aButtons[j].parentDevice->fInUse = true;
+
+	if( g_scShortcuts.bMouseLock.parentDevice )
+		g_scShortcuts.bMouseLock.parentDevice->fInUse = true;
+
+	for( i = 0; i < g_nDevices; ++i )
+		if( !g_devList[i].fInUse )
+			NeutralizeDeviceState( g_devList[i] );
+
+	if( !g_sysMouse.fInUse )
+		NeutralizeDeviceState( g_sysMouse );
+}
+
 // PrepareInputDevices rewritten --rabid
 bool PrepareInputDevices()
 {
@@ -1037,14 +1154,13 @@ bool PrepareInputDevices()
 
 	for( int i = 0; i < ARRAYSIZE( g_pcControllers ); ++i )
 	{
-		fGamePad = false;
 		if( g_pcControllers[i].fPlugged )
 		{
 			CountControllerStructDevs( &g_pcControllers[i] );
 
-			fKeyboard = g_pcControllers[i].fKeyboard != 0;
-			fMouse = g_pcControllers[i].fMouse != 0;
-			fGamePad = ( g_pcControllers[i].fGamePad != 0); // we'll assume for now that there's a gamepad to go with those buttons
+			fKeyboard |= g_pcControllers[i].fKeyboard != 0;
+			fMouse |= g_pcControllers[i].fMouse != 0;
+			fGamePad |= ( g_pcControllers[i].fGamePad != 0); // we'll assume for now that there's a gamepad to go with those buttons
 		}
 
 		ReleaseEffect( g_apdiEffect[i] );
@@ -1075,7 +1191,7 @@ bool PrepareInputDevices()
 		}
 		else
 		{
-			g_apFFDevice[i] = NULL;
+			ReleaseDevice( g_apFFDevice[i] );
 			DebugWriteA("Didn't get FF device %d\n", i);
 		}
 	}
@@ -1095,7 +1211,87 @@ bool PrepareInputDevices()
 		g_bExclusiveMouse = false;
 	}
 
+	UpdateDeviceUsage();
+
 	return true;
+}
+
+static HCMNOTIFICATION g_hHotplugNotify = NULL;
+static std::atomic<bool> g_bHotplugPending{ false };
+static std::atomic<DWORD> g_dwHotplugDeadline{ 0 };
+
+static DWORD CALLBACK OnHidInterfaceChange( HCMNOTIFICATION hNotify, PVOID pContext, CM_NOTIFY_ACTION Action, PCM_NOTIFY_EVENT_DATA pEventData, DWORD dwEventDataSize )
+{
+	if( Action == CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL || Action == CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL )
+	{
+		g_dwHotplugDeadline = GetTickCount() + HOTPLUG_DEBOUNCE_MS;
+		g_bHotplugPending = true;
+	}
+
+	return ERROR_SUCCESS;
+}
+
+void StartDeviceWatcher()
+{
+	if( g_hHotplugNotify )
+		return;
+
+	CM_NOTIFY_FILTER filter;
+	ZeroMemory( &filter, sizeof(filter) );
+	filter.cbSize = sizeof(filter);
+	filter.FilterType = CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE;
+	filter.u.DeviceInterface.ClassGuid = GUID_DEVINTERFACE_HID;
+
+	CONFIGRET cr = CM_Register_Notification( &filter, NULL, OnHidInterfaceChange, &g_hHotplugNotify );
+
+	if( cr != CR_SUCCESS )
+	{
+		DebugWriteA( "DeviceWatcher: CM_Register_Notification failed (%lu)\n", cr );
+		g_hHotplugNotify = NULL;
+	}
+}
+
+void StopDeviceWatcher()
+{
+	if( !g_hHotplugNotify )
+		return;
+
+	CM_Unregister_Notification( g_hHotplugNotify );
+	g_hHotplugNotify = NULL;
+	g_bHotplugPending = false;
+}
+
+// g_devList is only ever appended to: BUTTON::parentDevice points into it.
+void RescanInputDevices()
+{
+	if( !g_pDIHandle )
+		return;
+
+	const int nBefore = g_nDevices;
+
+	g_pDIHandle->EnumDevices( DI8DEVCLASS_ALL, EnumMakeDeviceList, NULL, DIEDFL_ATTACHEDONLY );
+
+	if( g_nDevices == nBefore )
+		return;
+
+	DebugWriteA( "Hotplug: picked up %d new device(s), %d total\n",g_nDevices - nBefore, g_nDevices );
+
+	if( ResolvePendingBindings() )
+		PrepareInputDevices();
+	else
+		UpdateDeviceUsage();
+}
+
+static void PollDeviceHotplug()
+{
+	if( !g_bHotplugPending )
+		return;
+
+	if( (LONG)( GetTickCount() - g_dwHotplugDeadline ) < 0 )
+		return;
+
+	g_bHotplugPending = false;
+	RescanInputDevices();
 }
 
 bool IsAdaptoidCommandSupported( LPDIRECTINPUTDEVICE8 lpDirectInputDevice, DWORD cmd )
@@ -1258,6 +1454,9 @@ void InitMouse()
 // treat btnButton as a b_Value, and return whether it is pressed or not
 bool IsBtnPressed(LPCONTROLLER pcController, BUTTON btnButton)
 {
+	if( !btnButton.parentDevice )
+		return false;
+
 	long l_Value;
 	LPLONG plRawState = (LPLONG)&btnButton.parentDevice->stateAs.joyState;
 

@@ -234,11 +234,17 @@ EXPORT void CALL DllConfig ( HWND hParent )
 		{
 			EnterCriticalSection ( &g_critical );
 			InitMouse();
-			MakeDeviceCtx ctx;
-			g_pDIHandle->EnumDevices( DI8DEVCLASS_ALL, EnumMakeDeviceList, &ctx, DIEDFL_ATTACHEDONLY );
+			g_pDIHandle->EnumDevices( DI8DEVCLASS_ALL, EnumMakeDeviceList, NULL, DIEDFL_ATTACHEDONLY );
 			LeaveCriticalSection ( &g_critical );
 			DebugWriteA("InitDirectInput run in DllConfig, g_nDevices=%d\n", g_nDevices);
 		}
+	}
+	else
+	{
+		// no ROM running means nothing polls for hotplug, so rescan here
+		EnterCriticalSection ( &g_critical );
+		RescanInputDevices();
+		LeaveCriticalSection ( &g_critical );
 	}
 
 	if( g_pDIHandle && !g_bConfiguring )
@@ -365,14 +371,15 @@ EXPORT void CALL InitiateControllers (CONTROL_INFO ControlInfo)
 		{
 			EnterCriticalSection ( &g_critical );
 			InitMouse();
-			MakeDeviceCtx ctx;
-			g_pDIHandle->EnumDevices( DI8DEVCLASS_ALL, EnumMakeDeviceList, &ctx, DIEDFL_ATTACHEDONLY );
+			g_pDIHandle->EnumDevices( DI8DEVCLASS_ALL, EnumMakeDeviceList, NULL, DIEDFL_ATTACHEDONLY );
 			LeaveCriticalSection ( &g_critical );
 			DebugWriteA("InitDirectInput run in InitiateControllers, g_nDevices=%d\n", g_nDevices);
 		}
 		else
 			return;
 	}
+
+	StartDeviceWatcher();
 
 	int iDevice;
 
@@ -813,7 +820,8 @@ EXPORT void CALL CloseDLL (void)
 	}
 
 	// ZeroMemory( g_pcControllers, sizeof(g_pcControllers) ); // why zero the memory if we're just going to close down?
-	
+
+	StopDeviceWatcher();
 	FreeDirectInput();
 
 	return;

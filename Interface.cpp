@@ -3599,7 +3599,8 @@ bool GetButtonText( const BUTTON &btnButton, LPTSTR Buffer )
 	case DT_KEYBUTTON:
 		LoadString( g_hResourceDLL, iDevice[2], Text[0], 16 );
 		//TODO: this is great! can we do this for all of them?
-		if (btnButton.parentDevice->didHandle->GetObjectInfo(&didoi, btnButton.bOffset, DIPH_BYOFFSET) == DI_OK)
+		if (btnButton.parentDevice && btnButton.parentDevice->didHandle
+			&& btnButton.parentDevice->didHandle->GetObjectInfo(&didoi, btnButton.bOffset, DIPH_BYOFFSET) == DI_OK)
 			Text[1] = didoi.tszName;
 		else
 		LoadString( g_hResourceDLL, IDS_C_UNKNOWN, Text[1], 16 );
@@ -4087,6 +4088,9 @@ void UpdateControllerStructures()
 		if (g_pcControllers[i].fPlugged)
 			g_iFirstController = i;
 	}
+
+	RevalidatePendingBindings();
+
 	LeaveCriticalSection( &g_critical );
 	return;
 }
