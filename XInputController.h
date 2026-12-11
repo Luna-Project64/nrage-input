@@ -97,6 +97,25 @@ bool InitiateXInputController( LPXCONTROLLER gController, int nControl );
 #define XC_LTBS 2
 #define XC_RTBS 3
 
+static const float DPIScale() { return 1; }
+
+static inline void adjustHeights(HWND hDlg, int i)
+{
+	HWND hwnd = GetDlgItem(hDlg, i);
+	if (!hwnd) return;
+
+    const int comboHeight = (int)(22 * DPIScale());
+    const int dropHeight = (int)(200 * DPIScale());
+
+	RECT rc{};
+	if (GetWindowRect(hwnd, &rc)) {
+		MapWindowPoints(HWND_DESKTOP, hDlg, (LPPOINT)&rc, 2);
+		SetWindowPos(hwnd, NULL, rc.left, rc.top, rc.right - rc.left, dropHeight, SWP_NOZORDER | SWP_NOACTIVATE);
+	}
+
+    SendMessage(hwnd, CB_SETITEMHEIGHT, (WPARAM)-1, (LPARAM)(comboHeight - 6));
+}
+
 // Reads current XInput controller key config, and shows it in the dialog.
 bool ReadXInputControllerKeys( HWND hDlg, LPXCONTROLLER gController );
 // Stores dialog's button configuration into the XCONTROLLER struct.
@@ -120,6 +139,7 @@ inline void FillN64ButtonComboBox( HWND hDlg, int ComboBox )
 	SendDlgItemMessage( hDlg, ComboBox, CB_ADDSTRING, 0, ( LPARAM )_T( "D-Down" ));
 	SendDlgItemMessage( hDlg, ComboBox, CB_ADDSTRING, 0, ( LPARAM )_T( "D-Right" ));
 	SendDlgItemMessage( hDlg, ComboBox, CB_SETCURSEL, 0, ( LPARAM )0 );
+	adjustHeights(hDlg, ComboBox);
 }
 
 inline void FillN64AnalogComboBox( HWND hDlg, int ComboBox )
@@ -130,6 +150,7 @@ inline void FillN64AnalogComboBox( HWND hDlg, int ComboBox )
 	if( ComboBox != IDC_XC_DPAD )
 		SendDlgItemMessage( hDlg, ComboBox, CB_ADDSTRING, 0, ( LPARAM )_T( "Analog Stick" ));
 	SendDlgItemMessage( hDlg, ComboBox, CB_SETCURSEL, 0, ( LPARAM )0);
+	adjustHeights(hDlg, ComboBox);
 }
 
 // Save/Load Keys from own config file

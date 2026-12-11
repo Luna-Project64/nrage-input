@@ -98,6 +98,7 @@ target_include_directories(NRage_Input_V2 PRIVATE
     /dows
     ${SRC_DIR}
     ${DOWS}/include
+    ${DOWS}/include/ddk
     ${DOWS}/idl
 )
 

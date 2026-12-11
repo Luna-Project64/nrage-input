@@ -1067,6 +1067,8 @@ bool LoadShortcutsFromResource(bool bIsInterface)
 
 }
 
+extern char gPluginConfigDir[MAX_PATH];
+
 // returns the user-chosen default directory (path) for each of the following:
 //		application dir, mempak dir, gameboy rom dir, gameboyrom save dir
 //		Tries to query user settings; if blank or invalid, returns their defaults
@@ -1092,20 +1094,23 @@ bool GetDirectory( LPTSTR pszDirectory, WORD wDirID )
 		break;
 
 	case DIRECTORY_DLL:
-		if (GetModuleFileName(g_strEmuInfo.hinst, szBuffer, MAX_PATH))
+		if (*gPluginConfigDir)
 		{
-#ifdef DOWS
-			// module path is already absolute; just strip the filename
-			pSlash = _tcsrchr( szBuffer, PATH_SLASH );
-			if (pSlash)
-				*pSlash = 0;
-			else
-				pszDirectory[0] = 0;
-#else
-			GetFullPathName( szBuffer, MAX_PATH, pszDirectory, &pSlash );
-			*pSlash = 0;
-#endif
+	#ifdef DOWS
+			strncpy(pszDirectory, gPluginConfigDir, MAX_PATH);
+	#else
+			strcpy_s(pszDirectory, gPluginConfigDir);
+	#endif
 		}
+		else
+		{
+			SHGetFolderPath(NULL,
+				CSIDL_APPDATA,
+				NULL,
+				0,
+				pszDirectory);
+		}
+		return true;
 		break;
 	case DIRECTORY_APPLICATION:
 		break;
@@ -1494,8 +1499,6 @@ bool WriteMemPakFile( TCHAR *pszMemPakFile, BYTE *aMemPak, bool fCreate )
 
 	return false;
 }
-
-extern char gPluginConfigDir[MAX_PATH];
 
 // This func stores the current config data to INI.  It stores the Interface's idea of configuration
 // As such, it should only be called from the config window (Interface). Otherwise, it will fail.
