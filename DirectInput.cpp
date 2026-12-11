@@ -706,7 +706,7 @@ BOOL CALLBACK EnumMakeDeviceList( LPCDIDEVICEINSTANCE lpddi, LPVOID pvRef )
 			}
 		}
 
-		if( !lstrcmp( lpddi->tszProductName, TEXT( STRING_ADAPTOID )))
+		if( !lstrcmp( lpddi->tszProductName, _T( STRING_ADAPTOID )))
 			g_devList[g_nDevices].bEffType = RUMBLE_DIRECT;
 		else
 			g_devList[g_nDevices].bEffType = RUMBLE_NONE;

@@ -153,7 +153,7 @@ bool ProcessKey( DWORD dwKey, DWORD dwSection, LPCSTR pszLine, LPTSTR pszFFDevic
 	bool bReturn = true;
 	LPCONTROLLER pController = NULL;	// used when we're assigning things in the [Controller X] category
 	LPSHORTCUTS pShortcuts = NULL;
-	unsigned int iLength = lstrlenA( pszLine ) / 2;	// 2 HEX characters correspond to one BYTE; thus iLength represents the length of pszLine after conversion to BYTEs
+	unsigned int iLength = pszLine ? (lstrlenA( pszLine ) / 2) : 0;	// 2 HEX characters correspond to one BYTE; thus iLength represents the length of pszLine after conversion to BYTEs
 
 	switch (dwSection)
 	{
