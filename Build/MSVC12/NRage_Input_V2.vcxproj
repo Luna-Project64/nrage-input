@@ -23,7 +23,6 @@
     <CharacterSet>MultiByte</CharacterSet>
     <WholeProgramOptimization>true</WholeProgramOptimization>
     <PlatformToolset>ClangCL</PlatformToolset>
-    <LLVMToolsVersion>22</LLVMToolsVersion>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'" Label="Configuration">
     <ConfigurationType>DynamicLibrary</ConfigurationType>
@@ -75,7 +74,7 @@
     </ClCompile>
     <Link>
       <AdditionalOptions>/MACHINE:I386 %(AdditionalOptions)</AdditionalOptions>
-      <AdditionalDependencies>xinput.lib;unicows.lib;odbc32.lib;odbccp32.lib;dinput8.lib;dxguid.lib;comctl32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>xinput.lib;unicows.lib;odbc32.lib;odbccp32.lib;dinput8.lib;dxguid.lib;comctl32.lib;cfgmgr32.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <OutputFile>$(OutDir)NRage_Input_V2_DEBUG.dll</OutputFile>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <ProgramDatabaseFile>$(TargetDir)$(TargetName).pdb</ProgramDatabaseFile>
@@ -111,7 +110,7 @@
     </ClCompile>
     <Link>
       <AdditionalOptions>/opt:lldltojobs=all -mllvm:-disable-auto-upgrade-debug-info /call-graph-profile-sort /opt:lldlto=3 /MACHINE:I386 %(AdditionalOptions)</AdditionalOptions>
-      <AdditionalDependencies>xinput.lib;unicows.lib;odbc32.lib;odbccp32.lib;dinput8.lib;dxguid.lib;comctl32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>xinput.lib;unicows.lib;odbc32.lib;odbccp32.lib;dinput8.lib;dxguid.lib;comctl32.lib;cfgmgr32.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <OutputFile>$(OutDir)NRage_Input_V2.dll</OutputFile>
       <OptimizeReferences>true</OptimizeReferences>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>

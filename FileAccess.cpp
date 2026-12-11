@@ -34,6 +34,7 @@
 #include <commdlg.h>
 #include <string.h>
 #include <string>
+#include <vector>
 using std::string;
 
 #ifndef IDR_PROFILE_DEFAULT1
@@ -48,6 +49,165 @@ using std::string;
 #ifndef IDR_PROFILE_DEFAULT4
 #define IDR_PROFILE_DEFAULT4 -1
 #endif
+
+static std::vector<PENDINGBIND> g_vPendingBinds;
+
+// config lines for assignments whose device isn't connected, one block per device
+struct ORPHANSTREAM
+{
+	GUID guidInstance;
+	TCHAR szProductName[MAX_PATH];
+	BYTE bProductCounter;
+	string strLines;
+};
+static std::vector<ORPHANSTREAM> g_vOrphanStreams;
+
+void ClearPendingBindings()
+{
+	g_vPendingBinds.clear();
+}
+
+static void AddPendingBinding( BYTE bKind, BYTE bController, short iIndex, const BUTTON &btn, REFGUID rGUID, LPCTSTR pszProductName, BYTE bProductCounter )
+{
+	if( btn.bBtnType == DT_UNASSIGNED )
+		return;
+
+	PENDINGBIND pb;
+	ZeroMemory( &pb, sizeof(pb) );
+
+	pb.bKind = bKind;
+	pb.bController = bController;
+	pb.iIndex = iIndex;
+	pb.guidInstance = rGUID;
+	pb.bProductCounter = bProductCounter;
+	lstrcpyn( pb.szProductName, pszProductName, ARRAYSIZE( pb.szProductName ));
+
+	pb.bOffset = btn.bOffset;
+	pb.bAxisID = btn.bAxisID;
+	pb.bBtnType = btn.bBtnType;
+
+	g_vPendingBinds.push_back( pb );
+
+	DebugWrite( _T("Pending binding: kind %d, controller %d, index %d, device %s %d\n"),
+		bKind, bController, iIndex, pb.szProductName, bProductCounter );
+}
+
+static LPBUTTON PendingBindTarget( const PENDINGBIND &pb )
+{
+	switch( pb.bKind )
+	{
+	case PB_BUTTON:
+		if( pb.bController < ARRAYSIZE( g_pcControllers ) && pb.iIndex >= 0 && pb.iIndex < ARRAYSIZE( g_pcControllers[0].aButton ))
+			return &g_pcControllers[pb.bController].aButton[pb.iIndex];
+		break;
+
+	case PB_MODIFIER:
+		if( pb.bController < ARRAYSIZE( g_pcControllers ) && g_pcControllers[pb.bController].pModifiers
+			&& pb.iIndex >= 0 && pb.iIndex < g_pcControllers[pb.bController].nModifiers )
+			return &g_pcControllers[pb.bController].pModifiers[pb.iIndex].btnButton;
+		break;
+
+	case PB_SHORTCUT:
+		if( pb.bController < ARRAYSIZE( g_scShortcuts.Player ) && pb.iIndex >= 0 && pb.iIndex < SC_TOTAL )
+			return &g_scShortcuts.Player[pb.bController].aButtons[pb.iIndex];
+		break;
+
+	case PB_MOUSELOCK:
+		return &g_scShortcuts.bMouseLock;
+	}
+
+	return NULL;
+}
+
+static bool PendingBindMatches( const PENDINGBIND &pb, const BUTTON &btn )
+{
+	return !btn.parentDevice
+		&& btn.bBtnType == pb.bBtnType
+		&& btn.bOffset == pb.bOffset
+		&& btn.bAxisID == pb.bAxisID;
+}
+
+LPPENDINGBIND FindPendingBinding( BYTE bKind, BYTE bController, short iIndex, const BUTTON &btn )
+{
+	for( size_t i = 0; i < g_vPendingBinds.size(); ++i )
+	{
+		PENDINGBIND &pb = g_vPendingBinds[i];
+
+		if( pb.bKind == bKind && pb.bController == bController && pb.iIndex == iIndex
+			&& PendingBindMatches( pb, btn ))
+			return &pb;
+	}
+
+	return NULL;
+}
+
+void RevalidatePendingBindings()
+{
+	for( size_t i = 0; i < g_vPendingBinds.size(); )
+	{
+		LPBUTTON pTarget = PendingBindTarget( g_vPendingBinds[i] );
+
+		if( pTarget && PendingBindMatches( g_vPendingBinds[i], *pTarget ))
+			++i;
+		else
+			g_vPendingBinds.erase( g_vPendingBinds.begin() + i );
+	}
+}
+
+static void AppendOrphanLine( const PENDINGBIND &pb, LPCSTR pszLine )
+{
+	for( size_t i = 0; i < g_vOrphanStreams.size(); ++i )
+	{
+		if( IsEqualGUID( g_vOrphanStreams[i].guidInstance, pb.guidInstance )
+			&& !lstrcmp( g_vOrphanStreams[i].szProductName, pb.szProductName )
+			&& g_vOrphanStreams[i].bProductCounter == pb.bProductCounter )
+		{
+			g_vOrphanStreams[i].strLines.append( pszLine );
+			return;
+		}
+	}
+
+	ORPHANSTREAM os;
+	os.guidInstance = pb.guidInstance;
+	lstrcpyn( os.szProductName, pb.szProductName, ARRAYSIZE( os.szProductName ));
+	os.bProductCounter = pb.bProductCounter;
+	os.strLines.assign( pszLine );
+
+	g_vOrphanStreams.push_back( os );
+}
+
+bool ResolvePendingBindings()
+{
+	bool fResolved = false;
+
+	for( size_t i = 0; i < g_vPendingBinds.size(); )
+	{
+		const PENDINGBIND &pb = g_vPendingBinds[i];
+
+		// Bluetooth pads can come back under a new instance GUID
+		int found = FindDeviceinList( pb.guidInstance );
+		if( found == -1 )
+			found = FindDeviceinList( pb.szProductName, pb.bProductCounter, true );
+
+		LPBUTTON pTarget = ( found != -1 ) ? PendingBindTarget( pb ) : NULL;
+
+		if( !pTarget )
+		{
+			++i;
+			continue;
+		}
+
+		pTarget->parentDevice = &g_devList[found];
+		pTarget->fPrevPressed = false;
+		fResolved = true;
+
+		DebugWrite( _T("Resolved pending binding for %s onto device %d\n"), pb.szProductName, found );
+
+		g_vPendingBinds.erase( g_vPendingBinds.begin() + i );
+	}
+
+	return fResolved;
+}
 
 void DumpStreams(FILE * fFile, string strMouse, string strDevs[], string strNull, bool bIsINI);
 void DumpControllerSettings(FILE * fFile, int i, bool bIsINI);
@@ -406,6 +566,7 @@ bool ProcessKey( DWORD dwKey, DWORD dwSection, LPCSTR pszLine, LPTSTR pszFFDevic
 		{
 			int controlnum = 0, buttonID = 0;
 			BUTTON btnWorking;
+			bool fDeferred = false;
 
 			ZeroMemory(&btnWorking, sizeof(btnWorking));
 
@@ -459,18 +620,22 @@ bool ProcessKey( DWORD dwKey, DWORD dwSection, LPCSTR pszLine, LPTSTR pszFFDevic
 					}
 					else
 					{
-						DebugWrite(_T("ProcessKey: couldn't find a device in g_devList for %s %d\n"), pszDeviceName, bDeviceNr);
-						gGUID = GUID_NULL;
+						DebugWrite(_T("ProcessKey: no device in g_devList for %s %d, deferring binding\n"), pszDeviceName, bDeviceNr);
 						btnWorking.parentDevice = NULL;
-				return false;
+						if (bIsInterface)
+						{
+							gGUID = GUID_NULL;
+							return false;
+						}
+						fDeferred = true;
 					}
 				}
 			}
 
 			if (pShortcuts)
 			{
-				// bounds check on controlnum and buttonID
-				if ( (controlnum == -1 && buttonID != 0) && ((controlnum < 0) || (controlnum > 3) || (buttonID < 0) || (buttonID >= SC_TOTAL)) )
+				// controlnum -1 is the mouselock shortcut
+				if ( controlnum != -1 && ((controlnum < 0) || (controlnum > 3) || (buttonID < 0) || (buttonID >= SC_TOTAL)) )
 				{
 					gGUID = GUID_NULL;	// since we may have cached an invalid GUID, invalidate it
 					return false;
@@ -483,10 +648,17 @@ bool ProcessKey( DWORD dwKey, DWORD dwSection, LPCSTR pszLine, LPTSTR pszFFDevic
 					else
 						g_ivConfig->Shortcuts.Player[controlnum].aButtons[buttonID] = btnWorking;
 				else // if (!bIsInterface)
+				{
 					if (controlnum == -1)
 						g_scShortcuts.bMouseLock = btnWorking;
 					else
 						g_scShortcuts.Player[controlnum].aButtons[buttonID] = btnWorking;
+
+					if (fDeferred)
+						AddPendingBinding( (controlnum == -1) ? PB_MOUSELOCK : PB_SHORTCUT,
+							(BYTE)((controlnum == -1) ? 0 : controlnum), (short)buttonID,
+							btnWorking, gGUID, pszDeviceName, bDeviceNr );
+				}
 			}
 			else // it's a controller button
 			{
@@ -501,7 +673,13 @@ bool ProcessKey( DWORD dwKey, DWORD dwSection, LPCSTR pszLine, LPTSTR pszFFDevic
 				if (bIsInterface)
 					g_ivConfig->Controllers[controlnum].aButton[buttonID] = btnWorking;
 				else
+				{
 					g_pcControllers[controlnum].aButton[buttonID] = btnWorking;
+
+					if (fDeferred)
+						AddPendingBinding( PB_BUTTON, (BYTE)controlnum, (short)buttonID,
+							btnWorking, gGUID, pszDeviceName, bDeviceNr );
+				}
 			}
 		}
 		break;
@@ -512,6 +690,7 @@ bool ProcessKey( DWORD dwKey, DWORD dwSection, LPCSTR pszLine, LPTSTR pszFFDevic
 		{
 			int controlnum = 0;
 			MODIFIER modWorking;
+			bool fDeferred = false;
 
 			ZeroMemory(&modWorking, sizeof(modWorking));
 
@@ -563,10 +742,14 @@ bool ProcessKey( DWORD dwKey, DWORD dwSection, LPCSTR pszLine, LPTSTR pszFFDevic
 					}
 					else
 					{
-						DebugWrite(_T("ProcessKey: couldn't find a device in g_devList for %s %d\n"), pszDeviceName, bDeviceNr);
-						gGUID = GUID_NULL;
+						DebugWrite(_T("ProcessKey: no device in g_devList for %s %d, deferring modifier\n"), pszDeviceName, bDeviceNr);
 						modWorking.btnButton.parentDevice = NULL;
-					return false;
+						if (bIsInterface)
+						{
+							gGUID = GUID_NULL;
+							return false;
+						}
+						fDeferred = true;
 					}
 				}
 			}
@@ -604,6 +787,11 @@ bool ProcessKey( DWORD dwKey, DWORD dwSection, LPCSTR pszLine, LPTSTR pszFFDevic
 				}
 				g_pcControllers[controlnum].pModifiers[g_pcControllers[controlnum].nModifiers] = modWorking;
 				(g_pcControllers[controlnum].nModifiers)++;
+
+				if (fDeferred)
+					AddPendingBinding( PB_MODIFIER, (BYTE)controlnum,
+						(short)(g_pcControllers[controlnum].nModifiers - 1),
+						modWorking.btnButton, gGUID, pszDeviceName, bDeviceNr );
 			}
 
 		}
@@ -797,6 +985,17 @@ void FormatShortcutsBlock(FILE * fFile, bool bIsINI)
 							break;
 						}
 			}
+			else if (g_ivConfig->Shortcuts.Player[i].aButtons[j].bBtnType != DT_UNASSIGNED)
+			{
+				LPPENDINGBIND pb = FindPendingBinding( PB_SHORTCUT, (BYTE)i, (short)j, g_ivConfig->Shortcuts.Player[i].aButtons[j] );
+
+				if (pb)
+				{
+					char szBuf[DEFAULT_BUFFER];
+					sprintf(szBuf, STRING_INI_BUTTON "=%d %d %02X %d %d\n", i, j, g_ivConfig->Shortcuts.Player[i].aButtons[j].bOffset, g_ivConfig->Shortcuts.Player[i].aButtons[j].bAxisID, g_ivConfig->Shortcuts.Player[i].aButtons[j].bBtnType);
+					AppendOrphanLine(*pb, szBuf);
+				}
+			}
 		} // end buttons for
 	} // end Player for
 
@@ -820,6 +1019,17 @@ void FormatShortcutsBlock(FILE * fFile, bool bIsINI)
 					strDevs[match].append(szBuf);
 					break;
 				}
+	}
+	else if (g_ivConfig->Shortcuts.bMouseLock.bBtnType != DT_UNASSIGNED)
+	{
+		LPPENDINGBIND pb = FindPendingBinding( PB_MOUSELOCK, 0, 0, g_ivConfig->Shortcuts.bMouseLock );
+
+		if (pb)
+		{
+			char szBuf[DEFAULT_BUFFER];
+			sprintf(szBuf, STRING_INI_BUTTON "=%d %d %02X %d %d\n", -1, 0, g_ivConfig->Shortcuts.bMouseLock.bOffset, g_ivConfig->Shortcuts.bMouseLock.bAxisID, g_ivConfig->Shortcuts.bMouseLock.bBtnType);
+			AppendOrphanLine(*pb, szBuf);
+		}
 	} // end shortcuts edge case
 
 	DumpStreams(fFile, strMouse, strDevs, strNull, bIsINI);
@@ -1446,6 +1656,8 @@ bool LoadConfigFromINI()
 		return false;
 	}
 	
+	ClearPendingBindings();
+
 	for (int i = 0; i < 4; i++)
 		SetControllerDefaults( &(g_pcControllers[i]) );
 
@@ -1636,6 +1848,9 @@ void DumpStreams(FILE * fFile, string strMouse, string strDevs[], string strNull
 		fputs("# NOT ASSIGNED\n", fFile);
 		if (bIsINI)
 		{
+			// the reader carries the last device name across blocks
+			fprintf(fFile, STRING_INI_DINPUTNAME "=\n");
+			fprintf(fFile, STRING_INI_DINPUTNR "=00\n");
 			char szGUID[DEFAULT_BUFFER];
 			GUIDtoStringA(szGUID, GUID_NULL);
 			fprintf(fFile, STRING_INI_DINPUTGUID "=%s\n", szGUID);
@@ -1658,6 +1873,9 @@ void DumpStreams(FILE * fFile, string strMouse, string strDevs[], string strNull
 						fprintf(fFile, "# %s %d\n", szANSIBuf, g_devList[i].bProductCounter);
 					else
 						fprintf(fFile, "# %s\n", szANSIBuf);
+					// GUID last: reading a name or number line clears the cached GUID
+					fprintf(fFile, STRING_INI_DINPUTNAME "=%s\n", szANSIBuf);
+					fprintf(fFile, STRING_INI_DINPUTNR "=%02X\n", g_devList[i].bProductCounter);
 					char szGUID[DEFAULT_BUFFER];
 					GUIDtoStringA(szGUID, g_devList[i].guidInstance);
 					fprintf(fFile, STRING_INI_DINPUTGUID "=%s\n", szGUID);
@@ -1670,6 +1888,31 @@ void DumpStreams(FILE * fFile, string strMouse, string strDevs[], string strNull
 				fputs(strDevs[i].c_str(), fFile);
 			}
 	}
+
+	for (size_t i = 0; i < g_vOrphanStreams.size(); i++)
+	{
+		TCHAR_TO_CHAR( szANSIBuf, g_vOrphanStreams[i].szProductName, DEFAULT_BUFFER );
+		if (bIsINI)
+		{
+			if (g_vOrphanStreams[i].bProductCounter > 0)
+				fprintf(fFile, "# %s %d (not connected)\n", szANSIBuf, g_vOrphanStreams[i].bProductCounter);
+			else
+				fprintf(fFile, "# %s (not connected)\n", szANSIBuf);
+			fprintf(fFile, STRING_INI_DINPUTNAME "=%s\n", szANSIBuf);
+			fprintf(fFile, STRING_INI_DINPUTNR "=%02X\n", g_vOrphanStreams[i].bProductCounter);
+			char szGUID[DEFAULT_BUFFER];
+			GUIDtoStringA(szGUID, g_vOrphanStreams[i].guidInstance);
+			fprintf(fFile, STRING_INI_DINPUTGUID "=%s\n", szGUID);
+		}
+		else
+		{
+			fprintf(fFile, STRING_INI_DINPUTNAME "=%s\n", szANSIBuf);
+			fprintf(fFile, STRING_INI_DINPUTNR "=%d\n", g_vOrphanStreams[i].bProductCounter);
+		}
+		fputs(g_vOrphanStreams[i].strLines.c_str(), fFile);
+	}
+
+	g_vOrphanStreams.clear();
 }
 
 void FormatControlsBlock(string * strMouse, string strDevs[], string * strNull, int i)
@@ -1702,8 +1945,19 @@ void FormatControlsBlock(string * strMouse, string strDevs[], string * strNull, 
 		}
 		else if (g_ivConfig->Controllers[i].aButton[j].bBtnType != DT_UNASSIGNED)
 		{
-			int k = g_ivConfig->Controllers[i].aButton[j].bBtnType;
-			DebugWriteA("Controller %d button %d is of bBtnType %d but has no parentDevice!\n", i, j, k);
+			LPPENDINGBIND pb = FindPendingBinding( PB_BUTTON, (BYTE)i, (short)j, g_ivConfig->Controllers[i].aButton[j] );
+
+			if (pb)
+			{
+				char szBuf[DEFAULT_BUFFER];
+				sprintf(szBuf, STRING_INI_BUTTON "=%d %d %02X %d %d\n", i, j, g_ivConfig->Controllers[i].aButton[j].bOffset, g_ivConfig->Controllers[i].aButton[j].bAxisID, g_ivConfig->Controllers[i].aButton[j].bBtnType);
+				AppendOrphanLine(*pb, szBuf);
+			}
+			else
+			{
+				int k = g_ivConfig->Controllers[i].aButton[j].bBtnType;
+				DebugWriteA("Controller %d button %d is of bBtnType %d but has no parentDevice!\n", i, j, k);
+			}
 		}
 	} // end buttons for
 }
@@ -1738,15 +1992,20 @@ void FormatModifiersBlock(string * strMouse, string strDevs[], string * strNull,
 						break;
 					}
 		}
-		else // save modifiers without a keybind
+		else
 		{
 			char szBuf[DEFAULT_BUFFER];
-			// add to the mouse stream
 			sprintf(szBuf, STRING_INI_MODIFIER "=%d %02X %d %d %d %d %d %08X\n", i, g_ivConfig->Controllers[i].pModifiers[j].btnButton.bOffset, 
 				g_ivConfig->Controllers[i].pModifiers[j].btnButton.bAxisID, g_ivConfig->Controllers[i].pModifiers[j].btnButton.bBtnType,
 				g_ivConfig->Controllers[i].pModifiers[j].bModType, g_ivConfig->Controllers[i].pModifiers[j].fToggle,
 				g_ivConfig->Controllers[i].pModifiers[j].fStatus, g_ivConfig->Controllers[i].pModifiers[j].dwSpecific);
-			strNull->append(szBuf);
+
+			LPPENDINGBIND pb = FindPendingBinding( PB_MODIFIER, (BYTE)i, (short)j, g_ivConfig->Controllers[i].pModifiers[j].btnButton );
+
+			if (pb)
+				AppendOrphanLine(*pb, szBuf);
+			else
+				strNull->append(szBuf);
 		}
 	}
 }

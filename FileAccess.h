@@ -61,6 +61,11 @@ bool ReadMemPakFile( LPTSTR pszMemPakFile, BYTE *aMemPak, bool fCreate );
 bool WriteMemPakFile( LPTSTR pszMemPakFile, BYTE *aMemPak, bool fCreate );
 bool LoadProfileFromResource( int indexController, bool bIsInterface );
 bool LoadShortcutsFromResource( bool bIsInterface );
+
+void ClearPendingBindings();
+bool ResolvePendingBindings();
+void RevalidatePendingBindings();
+LPPENDINGBIND FindPendingBinding( BYTE bKind, BYTE bController, short iIndex, const BUTTON &btn );
 inline void GUIDtoStringA( char * szGUIDbuf, const GUID guid );
 inline bool StringtoGUIDA( LPGUID guid, const char * szGUIDbuf );
 unsigned long djbHash(const char *str);

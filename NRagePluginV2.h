@@ -88,6 +88,14 @@ typedef struct _DEVICE
 		DIMOUSESTATE2 mouseState;
 		BYTE rgbButtons[256];		// keyboard state
 	} stateAs;
+
+	bool fAcquired;
+	bool fSettling;
+	bool fAcquireThrottled;
+	DWORD dwSettleTime;
+	DWORD dwNextAcquire;
+
+	bool fInUse;
 } DEVICE, *LPDEVICE;
 
 typedef struct _BUTTON
@@ -392,6 +400,26 @@ extern bool g_bConfiguring;
 extern bool g_bExclusiveMouse;
 
 extern int g_iFirstController;
+
+#define PB_BUTTON		0
+#define PB_MODIFIER		1
+#define PB_SHORTCUT		2
+#define PB_MOUSELOCK	3
+
+// A config assignment whose device wasn't connected when the config was read
+typedef struct _PENDINGBIND
+{
+	GUID guidInstance;
+	TCHAR szProductName[MAX_PATH];
+	BYTE bProductCounter;
+	BYTE bKind;
+	BYTE bController;
+	short iIndex;
+
+	BYTE bOffset;
+	BYTE bAxisID;
+	BYTE bBtnType;
+} PENDINGBIND, *LPPENDINGBIND;
 
 int WarningMessage( UINT uTextID, UINT uType );
 int FindDeviceinList( const TCHAR *pszProductName, BYTE bProductCounter, bool fFindSimilar );
