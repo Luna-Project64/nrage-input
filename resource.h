@@ -333,7 +333,7 @@
 #define IDC_SETRUMBLEPAK_P4             1146
 #define IDC_RAPIDFIREMODERATE           1146
 #define IDT_THRESHOLD                   1147
-#define IDC_THRESHOLD                   1148
+#define IDC_THRESHOLD                   1155
 #define IDC_SETTRANSFERPAK_P4           1148
 #define IDC_DEADPANMOUSEY               1148
 #define IDC_BUFFEREDMOUSEY              1149

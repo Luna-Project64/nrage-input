@@ -461,6 +461,7 @@ bool ProcessKey( DWORD dwKey, DWORD dwSection, LPCSTR pszLine, LPTSTR pszFFDevic
 	case CHK_PADTHRESHOLD:
 		if (pController)
 			pController->bPadThreshold = (BYTE)atoi(pszLine);
+		break;
 	case CHK_MOUSESENSITIVITYX:
 		if (pController)
 			pController->wMouseSensitivityX = (WORD)atoi(pszLine);
