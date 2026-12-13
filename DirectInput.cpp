@@ -218,10 +218,10 @@ bool GetNControllerInput ( const int indexController, LPDWORD pdwData )
 	LPCONTROLLER pcController = &g_pcControllers[indexController]; // still needs to be here, but not as important --rabid
 
 	bool b_Value;
-	long l_Value = 0;
+	LONG l_Value = 0;
 
-	long lAxisValueX = ZEROVALUE;
-	long lAxisValueY = ZEROVALUE;
+	LONG lAxisValueX = ZEROVALUE;
+	LONG lAxisValueY = ZEROVALUE;
 
 	// take this info from the N64 controller struct, regardless of input devices
 	float d_ModifierX = (float)pcController->bStickRange / 100.0f;

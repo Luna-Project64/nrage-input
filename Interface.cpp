@@ -3694,15 +3694,15 @@ DWORD ScanMouse( LPDEVICE lpDevice, LPDWORD lpdwCounter, LPBUTTON pButton )
 	int iGotKey = FALSE;
 	int i = 0;
 	BYTE bAxeDirection = 0;
-	long Mouse[] ={		FIELD_OFFSET( DIMOUSESTATE2, lX ) / sizeof(long),
-						FIELD_OFFSET( DIMOUSESTATE2, lY ) / sizeof(long),
-						FIELD_OFFSET( DIMOUSESTATE2, lZ ) / sizeof(long) };
+	LONG Mouse[] ={		FIELD_OFFSET( DIMOUSESTATE2, lX ) / sizeof(LONG),
+						FIELD_OFFSET( DIMOUSESTATE2, lY ) / sizeof(LONG),
+						FIELD_OFFSET( DIMOUSESTATE2, lZ ) / sizeof(LONG) };
 
-	long lValue;
+	LONG lValue;
 
 	for( i = 0; i < ARRAYSIZE(Mouse); ++i )
 	{
-		lValue =  ((long*)&dm_Current)[Mouse[i]];
+		lValue =  ((LONG*)&dm_Current)[Mouse[i]];
 
 		if( lValue > MOUSE_THRESHOLD )
 		{
@@ -3770,42 +3770,42 @@ DWORD ScanGamePad ( LPDEVICE lpDevice, LPDWORD lpdwCounter, LPBUTTON pButton, in
 		return FALSE; // initial scan done; gotta wait until next time
 	}
 
-	long lAxePos = ZEROVALUE + ( RANGERELATIVE * CONFIGTHRESHOLD / 100 );
-	long lAxeNeg = ZEROVALUE - ( RANGERELATIVE * CONFIGTHRESHOLD / 100 );
-	long lValue;
+	LONG lAxePos = ZEROVALUE + ( RANGERELATIVE * CONFIGTHRESHOLD / 100 );
+	LONG lAxeNeg = ZEROVALUE - ( RANGERELATIVE * CONFIGTHRESHOLD / 100 );
+	LONG lValue;
 
 	int iGotKey = FALSE;
 	BYTE bAxeDirection = 0;
 
-	int JoyPad[][2] ={	{ FIELD_OFFSET( DIJOYSTATE, lX ) / sizeof(long)	, DT_JOYAXE },
-						{ FIELD_OFFSET( DIJOYSTATE, lY ) / sizeof(long)	, DT_JOYAXE },
-						{ FIELD_OFFSET( DIJOYSTATE, lZ ) / sizeof(long)	, DT_JOYAXE },
-						{ FIELD_OFFSET( DIJOYSTATE, lRx ) / sizeof(long)	, DT_JOYAXE },
-						{ FIELD_OFFSET( DIJOYSTATE, lRy ) / sizeof(long)	, DT_JOYAXE },
-						{ FIELD_OFFSET( DIJOYSTATE, lRz ) / sizeof(long)	, DT_JOYAXE },
-						{ FIELD_OFFSET( DIJOYSTATE, rglSlider[0] ) / sizeof(long)	, DT_JOYSLIDER },
-						{ FIELD_OFFSET( DIJOYSTATE, rglSlider[1] ) / sizeof(long)	, DT_JOYSLIDER },
-						{ FIELD_OFFSET( DIJOYSTATE, rgdwPOV[0] ) / sizeof(long)	, DT_JOYPOV },
-						{ FIELD_OFFSET( DIJOYSTATE, rgdwPOV[1] ) / sizeof(long)	, DT_JOYPOV },
-						{ FIELD_OFFSET( DIJOYSTATE, rgdwPOV[2] ) / sizeof(long)	, DT_JOYPOV },
-						{ FIELD_OFFSET( DIJOYSTATE, rgdwPOV[3] ) / sizeof(long)	, DT_JOYPOV }	};
+	int JoyPad[][2] ={	{ FIELD_OFFSET( DIJOYSTATE, lX ) / sizeof(LONG)	, DT_JOYAXE },
+						{ FIELD_OFFSET( DIJOYSTATE, lY ) / sizeof(LONG)	, DT_JOYAXE },
+						{ FIELD_OFFSET( DIJOYSTATE, lZ ) / sizeof(LONG)	, DT_JOYAXE },
+						{ FIELD_OFFSET( DIJOYSTATE, lRx ) / sizeof(LONG)	, DT_JOYAXE },
+						{ FIELD_OFFSET( DIJOYSTATE, lRy ) / sizeof(LONG)	, DT_JOYAXE },
+						{ FIELD_OFFSET( DIJOYSTATE, lRz ) / sizeof(LONG)	, DT_JOYAXE },
+						{ FIELD_OFFSET( DIJOYSTATE, rglSlider[0] ) / sizeof(LONG)	, DT_JOYSLIDER },
+						{ FIELD_OFFSET( DIJOYSTATE, rglSlider[1] ) / sizeof(LONG)	, DT_JOYSLIDER },
+						{ FIELD_OFFSET( DIJOYSTATE, rgdwPOV[0] ) / sizeof(LONG)	, DT_JOYPOV },
+						{ FIELD_OFFSET( DIJOYSTATE, rgdwPOV[1] ) / sizeof(LONG)	, DT_JOYPOV },
+						{ FIELD_OFFSET( DIJOYSTATE, rgdwPOV[2] ) / sizeof(LONG)	, DT_JOYPOV },
+						{ FIELD_OFFSET( DIJOYSTATE, rgdwPOV[3] ) / sizeof(LONG)	, DT_JOYPOV }	};
 
 	int i;
 
 	for( i = 0; i < ARRAYSIZE( JoyPad ); ++i )
 	{
-		lValue =  ((long*)&lpDevice->stateAs.joyState)[JoyPad[i][0]];
-		if( lValue != ((long*)&(dj_Initial[iDeviceNumber]))[JoyPad[i][0]] )
+		lValue =  ((LONG*)&lpDevice->stateAs.joyState)[JoyPad[i][0]];
+		if( lValue != ((LONG*)&(dj_Initial[iDeviceNumber]))[JoyPad[i][0]] )
 		{
 			if(( JoyPad[i][1] == DT_JOYAXE ) || ( JoyPad[i][1] == DT_JOYSLIDER ))
 			{
-				if( lValue - ((long*)&(dj_Initial[iDeviceNumber]))[JoyPad[i][0]] > lAxePos )
+				if( lValue - ((LONG*)&(dj_Initial[iDeviceNumber]))[JoyPad[i][0]] > lAxePos )
 				{
 					iGotKey = SC_SCANSUCCEED;
 					bAxeDirection = AI_AXE_P;
 					break;
 				}
-				else if( lValue - ((long*)&(dj_Initial[iDeviceNumber]))[JoyPad[i][0]] < lAxeNeg )
+				else if( lValue - ((LONG*)&(dj_Initial[iDeviceNumber]))[JoyPad[i][0]] < lAxeNeg )
 				{
 					iGotKey = SC_SCANSUCCEED;
 					bAxeDirection = AI_AXE_N;
