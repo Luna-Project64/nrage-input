@@ -829,7 +829,7 @@ bool GetDirectory( LPTSTR pszDirectory, WORD wDirID )
 	#ifdef DOWS
 			strncpy(pszDirectory, gPluginConfigDir, MAX_PATH);
 	#else
-			strcpy_s(pszDirectory, gPluginConfigDir);
+			strcpy_s(pszDirectory, MAX_PATH, gPluginConfigDir);
 	#endif
 		}
 		else

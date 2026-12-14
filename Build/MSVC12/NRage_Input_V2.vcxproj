@@ -107,6 +107,7 @@
       <CallingConvention>FastCall</CallingConvention>
       <OmitFramePointers>true</OmitFramePointers>
       <AdditionalOptions>/Gw -fmerge-all-constants -flto=thin -fsplit-lto-unit -fwhole-program-vtables -mssse3 -Ofast /clang:-fno-math-errno %(AdditionalOptions)</AdditionalOptions>
+      <LanguageStandard>stdcpp17</LanguageStandard>
     </ClCompile>
     <Link>
       <AdditionalOptions>/opt:lldltojobs=all -mllvm:-disable-auto-upgrade-debug-info /call-graph-profile-sort /opt:lldlto=3 /MACHINE:I386 %(AdditionalOptions)</AdditionalOptions>
