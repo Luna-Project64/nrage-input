@@ -1,1507 +1,1088 @@
-/*	
-	N-Rage`s Dinput8 Plugin
-    (C) 2002, 2006  Norbert Wladyka
+#include <windows.h>
 
-	Author`s Email: norbert.wladyka@chello.at
-	Website: http://go.to/nrage
-
-
-    This program is free software; you can redistribute it and/or modify
-    it under the terms of the GNU General Public License as published by
-    the free Software Foundation; either version 2 of the License, or
-    (at your option) any later version.
-
-    This program is distributed in the hope that it will be useful,
-    but WITHOUT ANY WARRANTY; without even the implied warranty of
-    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-    GNU General Public License for more details.
-
-    You should have received a copy of the GNU General Public License
-    along with this program; if not, write to the free Software
-    Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
-*/
-
-
-#include "commonIncludes.h"
-#include <dinput.h>
-#include "NRagePluginV2.h"
-#include "PakIO.h"
 #include "DirectInput.h"
-#include "XInputController.h"
-#include "Luna.h"
-#include "FileAccess.h"
-#include <math.h>
-#include <atomic>
-#include <cfgmgr32.h>
-#include <initguid.h>
-#include <hidclass.h>
 
-#ifndef min
-#define min(a, b) ((a) < (b) ? (a) : (b))
-#endif
+#include <cstddef>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <cctype>
+#include <chrono>
+#include <map>
+#include <utility>
 
-#ifndef max
-#define max(a, b) ((a) > (b) ? (a) : (b))
-#endif
-
-// ProtoTypes //
-HRESULT AcquireDevice( LPDIRECTINPUTDEVICE8 lpDirectInputDevice );
-BOOL CALLBACK EnumSetObjectsAxis( LPCDIDEVICEOBJECTINSTANCE lpddoi, LPVOID pvRef );
-static void PollDeviceHotplug();
-
-// global Variables //
-LPDIRECTINPUT8  g_pDIHandle = NULL;													// Base DirectInput8-Handle
-
-//LPDIRECTINPUTDEVICE8 g_apInputDevice[6] = { NULL, NULL, NULL, NULL, NULL, NULL };	// array of Handles for devices
-																					// 0:Keyboard, 1:Mouse, the rest are FF gamepads
-
-// BYTE g_acKeystate[256];		// use g_sysKeyboard.stateAs.rgbButtons instead
-// DIMOUSESTATE2 g_msMouseState = { 0, 0, 0 };											// Store our mouse state data between reads (because every time we read data, it resets the device data)
-		// moved to g_sysMouse.stateAs...
-
-inline bool IsGamePadDevType( DWORD dwDevType )
+namespace
 {
-	BYTE bType = LOBYTE( dwDevType );
-	return ( bType != DI8DEVTYPE_KEYBOARD ) && ( bType != DI8DEVTYPE_MOUSE );
-}
 
-void NeutralizeDeviceState( DEVICE &device )
-{
-	ZeroMemory( &device.stateAs, sizeof(DEVICE::INPUTSTATE) );
+	constexpr DWORD REACQUIRE_INTERVAL_MS = 500;
+	constexpr DWORD SETTLE_MS = 250;
+	constexpr DWORD HOTPLUG_DEBOUNCE_MS = 500;
+	constexpr DWORD HOTPLUG_POLL_MS = 10000;
+	constexpr DWORD ENUM_POLL_INTERVAL_MS = 10000;
 
-	if( IsGamePadDevType( device.dwDevType ))
-		FillMemory( device.stateAs.joyState.rgdwPOV, sizeof(device.stateAs.joyState.rgdwPOV), 0xFF ); // -1 is neutral
-}
-
-static bool ReacquireDevice( DEVICE &device )
-{
-	DWORD dwNow = GetTickCount();
-
-	if( device.fAcquireThrottled && (LONG)( dwNow - device.dwNextAcquire ) < 0 )
-		return false;
-
-	if( FAILED( AcquireDevice( device.didHandle )))
+	DeviceKind KindOf(DWORD dwDevType)
 	{
-		device.dwNextAcquire = dwNow + REACQUIRE_INTERVAL_MS;
-		device.fAcquireThrottled = true;
-		return false;
-	}
-
-	device.fAcquireThrottled = false;
-
-	if( IsGamePadDevType( device.dwDevType ))
-	{
-		// a reconnected pad can report axes in its default range until they're set again
-		device.didHandle->Unacquire();
-		device.didHandle->EnumObjects( EnumSetObjectsAxis, device.didHandle, DIDFT_AXIS );
-
-		if( FAILED( AcquireDevice( device.didHandle )))
+		switch (dwDevType & 0xFF)
 		{
-			device.dwNextAcquire = dwNow + REACQUIRE_INTERVAL_MS;
-			device.fAcquireThrottled = true;
-			return false;
-		}
-
-		device.dwSettleTime = dwNow + DEVICE_SETTLE_MS;
-		device.fSettling = true;
-	}
-
-	DebugWrite( _T("Acquired device %s\n"), device.szProductName );
-	return true;
-}
-
-static void ReadDeviceState( DEVICE &device )
-{
-	if( !device.didHandle )
-	{
-		device.fAcquired = false;
-		NeutralizeDeviceState( device );
-		return;
-	}
-
-	if( !device.fInUse )
-		return;
-
-	HRESULT hr = device.didHandle->Poll();
-
-	if( FAILED( hr ))
-	{
-		device.fAcquired = false;
-		if( !ReacquireDevice( device ))
-		{
-			NeutralizeDeviceState( device );
-			return;
-		}
-	}
-
-	switch( LOBYTE( device.dwDevType ))
-	{
-	case DI8DEVTYPE_KEYBOARD:
-		hr = device.didHandle->GetDeviceState( sizeof(device.stateAs.rgbButtons), device.stateAs.rgbButtons );
-		break;
-	case DI8DEVTYPE_MOUSE:
-		hr = device.didHandle->GetDeviceState( sizeof(device.stateAs.mouseState), &device.stateAs.mouseState );
-		break;
-	default:
-		hr = device.didHandle->GetDeviceState( sizeof(device.stateAs.joyState), &device.stateAs.joyState );
-	}
-
-	if( FAILED( hr ))
-	{
-		device.fAcquired = false;
-		NeutralizeDeviceState( device );
-		return;
-	}
-
-	device.fAcquired = true;
-
-	if( device.fSettling )
-	{
-		if( (LONG)( GetTickCount() - device.dwSettleTime ) < 0 )
-			NeutralizeDeviceState( device );
-		else
-			device.fSettling = false;
-	}
-}
-
-// Update device data tables (so we only have to poll and read the devices once).  This is called by GetKeys and ReadController.
-void GetDeviceDatas()
-{
-	PollDeviceHotplug();
-
-	if( g_sysMouse.didHandle )
-		ReadDeviceState( g_sysMouse );
-
-	// need to just poll every damn device we're using
-	for( int i = 0; i < g_nDevices; i++ )
-		ReadDeviceState( g_devList[i] );
-}
-
-// hacked up piece of shit, but it works
-inline bool GetJoyPadPOV( PDWORD dwDegree, BYTE AxeId )
-// TRUE if specified Direction is Pressed
-{
-	if( LOWORD( *dwDegree ) == 0xFFFF )
-		return false;
-
-	bool bPressed;
-
-	switch( AxeId )
-	{
-	case AI_POV_DOWN:
-		bPressed = (( *dwDegree >= 18000 - POVANGLETHRESH ) && (*dwDegree <= 18000 + POVANGLETHRESH ));
-		break;
-	case AI_POV_LEFT:
-		bPressed = (( *dwDegree >= 27000 - POVANGLETHRESH ) && (*dwDegree <= 27000 + POVANGLETHRESH ));
-		break;
-	case AI_POV_RIGHT:
-		bPressed = (( *dwDegree >= 9000 - POVANGLETHRESH ) && (*dwDegree <= 9000 + POVANGLETHRESH ));
-		break;
-	case AI_POV_UP:
-		bPressed = (( *dwDegree >= 36000 - POVANGLETHRESH ) || ( *dwDegree <= 0 + POVANGLETHRESH ));
-		break;
-	default:
-		bPressed = false;
-	}
-	
-	return bPressed;
-}
-
-// Fill in button states and axis states for controller indexController, into the struct pdwData.
-// pdwData is a pointer to a 4 byte BUTTONS union, if anyone cares
-bool GetNControllerInput ( const int indexController, LPDWORD pdwData )
-{
-	*pdwData = 0;
-	WORD w_Buttons = 0;
-	// WORD w_Axes = 0;
-
-	LPCONTROLLER pcController = &g_pcControllers[indexController]; // still needs to be here, but not as important --rabid
-
-	bool b_Value;
-	LONG l_Value = 0;
-
-	LONG lAxisValueX = ZEROVALUE;
-	LONG lAxisValueY = ZEROVALUE;
-
-	// take this info from the N64 controller struct, regardless of input devices
-	float d_ModifierX = (float)pcController->bStickRange / 100.0f;
-	float d_ModifierY = (float)pcController->bStickRange / 100.0f;
-
-	int i;
-
-	// do N64-Buttons / modifiers
-	for (i = 0; i < pcController->nModifiers; i++ )
-	{
-		BUTTON btnButton = pcController->pModifiers[i].btnButton;
-
-		b_Value = IsBtnPressed( pcController, btnButton );
-
-		bool fChangeMod = false;
-
-		if( pcController->pModifiers[i].bModType == MDT_CONFIG )
-		{ // Config-Type
-			if( pcController->pModifiers[i].fToggle )
-			{
-				if( b_Value && !btnButton.fPrevPressed)
-				{
-					pcController->pModifiers[i].fStatus = !pcController->pModifiers[i].fStatus;
-					fChangeMod = true;
-				}
-			}
-			else
-			{
-				if(	b_Value != (bool)(btnButton.fPrevPressed))
-					fChangeMod = true;
-			}
-		}
-		else if (pcController->pModifiers[i].bModType == MDT_LUNA)
-		{
-			if (b_Value != (bool)(btnButton.fPrevPressed))
-				fChangeMod = true;
-		}
-		else
-		{ // Move / Macro Type
-			if( pcController->pModifiers[i].fToggle )
-			{
-				if( b_Value && !btnButton.fPrevPressed )
-					pcController->pModifiers[i].fStatus = !pcController->pModifiers[i].fStatus;
-				fChangeMod = ( pcController->pModifiers[i].fStatus != 0 );
-			}
-			else
-			{
-				fChangeMod = b_Value;
-			}
-		}
-
-		if( fChangeMod )
-		{
-			switch( pcController->pModifiers[i].bModType )
-			{
-			case MDT_MOVE:
-			{
-				LPMODSPEC_MOVE args = (LPMODSPEC_MOVE)&pcController->pModifiers[i].dwSpecific;
-				d_ModifierX *= args->XModification / 100.0f;
-				d_ModifierY *= args->YModification / 100.0f;	
-			}
-				break;
-			case MDT_MACRO:
-			{
-				LPMODSPEC_MACRO args = (LPMODSPEC_MACRO)&pcController->pModifiers[i].dwSpecific;
-
-				if (args->fRapidFire) // w00t! Rapid Fire here
-				{
-					if ((unsigned) b_Value != btnButton.fPrevPressed) // New macro pressed
-					{
-						args->fPrevFireState = 0;
-						args->fPrevFireState2 = 0;
-					}
-					if(!args->fPrevFireState) // This round, a firing is needed
-					{
-						w_Buttons |= args->aButtons;
-						if( args->fAnalogRight )
-							lAxisValueX += MAXAXISVALUE;
-						else if( args->fAnalogLeft )
-							lAxisValueX -= MAXAXISVALUE;
-
-						if( args->fAnalogDown )
-							lAxisValueY -= MAXAXISVALUE;
-						else if( args->fAnalogUp ) // up
-								lAxisValueY += MAXAXISVALUE;
-					}
-
-					// Ok, update the firing counters here
-					if (args->fRapidFireRate) // Do the rapid fire slowly
-					{ // Note that this updates State2 before State... Makes a nice slower square-wave type pulse for the update
-						args->fPrevFireState2 = (args->fPrevFireState2 + 1) & 1;
-						if (!args->fPrevFireState2)
-						{
-							args->fPrevFireState = (args->fPrevFireState + 1) & 1;
-							DebugWriteA("Slow Rapid Fire - Mark 2\n");
-						}
-					}
-					else // Do a fast rapid fire
-					{
-						args->fPrevFireState = (args->fPrevFireState + 1) & 1;
-						DebugWriteA("Fast Rapid Fire\n");
-					}
-				}
-				else
-				{
-					w_Buttons |= args->aButtons; // Note this: It lets you push buttons as well as the macro buttons
-					if( args->fAnalogRight )
-						lAxisValueX += MAXAXISVALUE;
-					else if( args->fAnalogLeft )
-						lAxisValueX -= MAXAXISVALUE;
-
-					if( args->fAnalogDown )
-						lAxisValueY -= MAXAXISVALUE;
-					else if( args->fAnalogUp ) // up
-						lAxisValueY += MAXAXISVALUE;
-
-					args->fPrevFireState = 0;
-				}
-			}
-				break;
-			case MDT_CONFIG:
-			{
-				LPMODSPEC_CONFIG args = (LPMODSPEC_CONFIG)&pcController->pModifiers[i].dwSpecific;
-
-				if( args->fChangeAnalogConfig )
-				{
-					BYTE bConfig = (BYTE)args->fAnalogStickMode;
-					if( bConfig < PF_AXESETS )
-						pcController->bAxisSet = bConfig;
-					else
-					{
-						if( pcController->bAxisSet == PF_AXESETS-1 )
-							pcController->bAxisSet = 0;
-						else
-							++pcController->bAxisSet;
-					}
-
-				}
-				if( args->fChangeMouseXAxis )
-					if (pcController->bMouseMoveX == MM_BUFF)
-						pcController->bMouseMoveX = MM_ABS;
-					else if (pcController->bMouseMoveX == MM_ABS)
-						pcController->bMouseMoveX = MM_BUFF;
-				if( args->fChangeMouseYAxis )
-					if (pcController->bMouseMoveY == MM_BUFF)
-						pcController->bMouseMoveY = MM_ABS;
-					else if (pcController->bMouseMoveY == MM_ABS)
-						pcController->bMouseMoveY = MM_BUFF;
-
-				if( args->fChangeKeyboardXAxis )
-					pcController->fKeyAbsoluteX = !pcController->fKeyAbsoluteX;
-				if( args->fChangeKeyboardYAxis )
-					pcController->fKeyAbsoluteY = !pcController->fKeyAbsoluteY;
-			}
-				break;
-
-			case MDT_LUNA:
-			{
-				int arg = pcController->pModifiers[i].dwSpecific;
-				if (Luna::gExCommandHandler)
-				{
-					switch (arg)
-					{
-					case LUNAEX_LOAD_STATE:
-						if (b_Value)
-							Luna::gExCommandHandler(Luna::gMainWindow, LUNA_EXCMD_LOAD_STATE);
-						break;
-					case LUNAEX_SAVE_STATE:
-						if (b_Value)
-							Luna::gExCommandHandler(Luna::gMainWindow, LUNA_EXCMD_SAVE_STATE);
-						break;
-					case LUNAEX_TOGGLE_FPS:
-						if (b_Value)
-							Luna::gExCommandHandler(Luna::gMainWindow, LUNA_EXCMD_UNLOCK_FPS);
-						else
-							Luna::gExCommandHandler(Luna::gMainWindow, LUNA_EXCMD_LOCK_FPS);
-
-						break;
-					}
-				}
-				break;
-			}
-			}
-		}
-
-		btnButton.fPrevPressed = b_Value;
-		pcController->pModifiers[i].btnButton = btnButton;
-	} // END N64 MODIFIERS for
-
-	// do N64-Buttons / modifiers
-	for( i = 0; i < PF_APADR; i++ )
-	{
-		BUTTON btnButton = pcController->aButton[i];
-
-		b_Value = IsBtnPressed( pcController, btnButton );
-
-		w_Buttons |= (((WORD)b_Value) << i);
-	} // END N64 BUTTONS for
-
-	long lDeadZoneValue = pcController->bPadDeadZone * RANGERELATIVE / 100;
-	float fDeadZoneRelation	= (float)RANGERELATIVE  / (float)( RANGERELATIVE - lDeadZoneValue );
-
-	// do N64 joystick axes
-	for ( i = 0; i < 4; i++ )
-	{
-		//	0 : right
-		//	1 : left
-		//	2 : down
-		//	3 : up
-
-		bool fNegInput = (( i == 1 ) || ( i == 2 )); // Input has to be negated
-
-		BUTTON btnButton = pcController->aButton[PF_APADR + pcController->bAxisSet * 4 + i];
-
-		if( !btnButton.parentDevice )	// assigned to a device that isn't connected
-			continue;
-
-		LPLONG plRawState = (LPLONG)&btnButton.parentDevice->stateAs.joyState;
-		
-		switch( btnButton.bBtnType )
-		{
-		case DT_JOYBUTTON:
-			l_Value = MAXAXISVALUE;
-			b_Value = ( btnButton.parentDevice->stateAs.joyState.rgbButtons[btnButton.bOffset] & 0x80 ) != 0;
-			break;
-
-		case DT_JOYSLIDER:
-		case DT_JOYAXE:
-			l_Value = plRawState[btnButton.bOffset] - ZEROVALUE;
-
-			if( btnButton.bAxisID ) // negative Range
-			{
-				fNegInput = !fNegInput;
-
-				b_Value = ( l_Value <= -lDeadZoneValue );
-				if( b_Value )
-					l_Value = (long) ((float)(l_Value + lDeadZoneValue ) * fDeadZoneRelation );
-			}
-			else
-			{
-				b_Value = ( l_Value >= lDeadZoneValue );
-				if( b_Value )
-					l_Value = (long) ((float)(l_Value - lDeadZoneValue ) * fDeadZoneRelation );
-			}	
-			break;
-
-		case DT_JOYPOV:
-			l_Value = MAXAXISVALUE;
-			b_Value = GetJoyPadPOV( (PDWORD)&plRawState[btnButton.bOffset] , btnButton.bAxisID );
-			break;
-
-		case DT_KEYBUTTON:
-			// deleted a bunch of stuff hereish, won't even pretend to understand how it worked ~N3
-			if( btnButton.parentDevice->stateAs.rgbButtons[btnButton.bOffset] & 0x80 )
-			{
-				b_Value = true;
-
-				l_Value = MAXAXISVALUE;
-			}
-			else
-			{
-				b_Value = false;
-			}
-			break;
-
-		case DT_MOUSEBUTTON:
-			l_Value = MAXAXISVALUE;
-			b_Value = ( btnButton.parentDevice->stateAs.mouseState.rgbButtons[btnButton.bOffset] & 0x80 ) != 0;
-			break;
-
-		case DT_MOUSEAXE:
-			if( i < 2 )
-				pcController->wAxeBuffer[i] += plRawState[btnButton.bOffset] * pcController->wMouseSensitivityX * MOUSESCALEVALUE;	// l_Value = btnButton.parentDevice->stateAs.mouseState[btnButton.bOffset];
-			else
-				pcController->wAxeBuffer[i] += plRawState[btnButton.bOffset] * pcController->wMouseSensitivityY * MOUSESCALEVALUE;	// l_Value = btnButton.parentDevice->stateAs.mouseState[btnButton.bOffset];
-
-			l_Value = pcController->wAxeBuffer[i];
-
-			// wAxeBuffer is positive for axes 0 and 3 if buffer remains, else zero
-			// wAxeBuffer is negative for axes 1 and 2 if buffer remains, else zero
-
-			if(( pcController->bMouseMoveX == MM_ABS && i < 2 ) || ( pcController->bMouseMoveY == MM_ABS &&  i > 1 ))
-				pcController->wAxeBuffer[i] = min( max( MINAXISVALUE, pcController->wAxeBuffer[i]) , MAXAXISVALUE);
-			else if (( pcController->bMouseMoveX == MM_BUFF && i < 2 ) || ( pcController->bMouseMoveY == MM_BUFF &&  i > 1 ))
-				pcController->wAxeBuffer[i] = pcController->wAxeBuffer[i] * MOUSEBUFFERDECAY / 100;
-			else // "deadpan" mouse
-			{
-				pcController->wAxeBuffer[i] = 0;
-			}
-
-			if( btnButton.bAxisID == AI_AXE_N) // the mouse axis has the '-' flag set
-			{
-				fNegInput = !fNegInput;
-
-				b_Value = ( l_Value < ZEROVALUE );
-			}
-			else
-			{
-				b_Value = ( l_Value > ZEROVALUE );
-			}
-
-			break;
-		
-		case DT_UNASSIGNED:
+		case DI8DEVTYPE_KEYBOARD:
+			return DeviceKind::Keyboard;
+		case DI8DEVTYPE_MOUSE:
+			return DeviceKind::Mouse;
 		default:
-			b_Value = false;
+			return DeviceKind::Pad;
 		}
+	}
 
-		if ( b_Value )
+	const DIDATAFORMAT *FormatOf(DeviceKind kind)
+	{
+		switch (kind)
 		{
-			if ( fNegInput )
-				l_Value = -l_Value;
-			
-			if( i < 2 )
-				lAxisValueX += l_Value;
-			else
-				lAxisValueY += l_Value;
+		case DeviceKind::Keyboard:
+			return &c_dfDIKeyboard;
+		case DeviceKind::Mouse:
+			return &c_dfDIMouse2;
+		default:
+			return &c_dfDIJoystick;
 		}
 	}
 
-	if( pcController->fKeyboard )
+	DWORD StateSizeOf(DeviceKind kind)
 	{
-		if( pcController->fKeyAbsoluteX )
+		switch (kind)
 		{
-			if( pcController->wAxeBuffer[0] > pcController->wAxeBuffer[1] )
-			{
-				pcController->wAxeBuffer[0] -= pcController->wAxeBuffer[1];
-				pcController->wAxeBuffer[1] = 0;
-			}
-			else
-			{
-				pcController->wAxeBuffer[1] -= pcController->wAxeBuffer[0];
-				pcController->wAxeBuffer[0] = 0;
-			}
+		case DeviceKind::Keyboard:
+			return 256;
+		case DeviceKind::Mouse:
+			return sizeof(DIMOUSESTATE2);
+		default:
+			return sizeof(DIJOYSTATE);
 		}
-		if( pcController->fKeyAbsoluteY )
+	}
+
+	DEVICESTATE MakeNeutral(DeviceKind kind)
+	{
+		DEVICESTATE s;
+		memset(&s, 0, sizeof(s));
+		if (kind == DeviceKind::Pad)
+			for (DWORD &pov : s.joy.rgdwPOV)
+				pov = 0xFFFFFFFF;
+		return s;
+	}
+
+	bool Due(DWORD now, DWORD deadline) { return (LONG)(now - deadline) >= 0; }
+
+	bool ContainsNoCase(std::string_view hay, std::string_view needle)
+	{
+		std::string h(hay), n(needle);
+		for (char &c : h)
+			c = (char)tolower((unsigned char)c);
+		for (char &c : n)
+			c = (char)tolower((unsigned char)c);
+		return h.find(n) != std::string::npos;
+	}
+
+	// Exclusive beats non-exclusive, background beats foreground.
+	DWORD MergeCoop(DWORD a, DWORD b)
+	{
+		if (!a)
+			return b;
+		if (!b)
+			return a;
+		DWORD r = a | b;
+		if (r & DISCL_EXCLUSIVE)
+			r &= ~(DWORD)DISCL_NONEXCLUSIVE;
+		if (r & DISCL_BACKGROUND)
+			r &= ~(DWORD)DISCL_FOREGROUND;
+		return r;
+	}
+
+	// Creates a looping rumble effect on an acquired device. The effect is not started.
+	LPDIRECTINPUTEFFECT CreateRumbleEffect(LPDIRECTINPUTDEVICE8 pDev, RumbleType type, long lStrength)
+	{
+		if (!pDev)
+			return nullptr;
+		if (lStrength < 0)
+			lStrength = 0;
+		if (lStrength > DI_FFNOMINALMAX)
+			lStrength = DI_FFNOMINALMAX;
+
+		DWORD rgdwAxes[1] = {(DWORD)offsetof(DIJOYSTATE, lX)};
+		LONG rglDirection[1] = {0};
+		DICONSTANTFORCE constant = {lStrength};
+		DIPERIODIC periodic = {(DWORD)lStrength, 0, 0, 100000};
+
+		DIEFFECT eff;
+		memset(&eff, 0, sizeof(eff));
+		eff.dwSize = sizeof(eff);
+		eff.dwFlags = DIEFF_OBJECTOFFSETS | DIEFF_CARTESIAN;
+		eff.dwDuration = INFINITE;
+		eff.dwGain = DI_FFNOMINALMAX;
+		eff.dwTriggerButton = DIEB_NOTRIGGER;
+		eff.cAxes = 1;
+		eff.rgdwAxes = rgdwAxes;
+		eff.rglDirection = rglDirection;
+		if (type == RumbleType::Constant)
 		{
-			if( pcController->wAxeBuffer[2] > pcController->wAxeBuffer[3] )
-			{
-				pcController->wAxeBuffer[2] -= pcController->wAxeBuffer[3];
-				pcController->wAxeBuffer[3] = 0;
-			}
-			else
-			{
-				pcController->wAxeBuffer[3] -= pcController->wAxeBuffer[2];
-				pcController->wAxeBuffer[2] = 0;
-			}
-		}
-	}
-
-
-	if (pcController->bRapidFireEnabled) {
-		if (pcController->bRapidFireCounter >= pcController->bRapidFireRate) {
-			w_Buttons = (w_Buttons & 0xFF1F);
-			pcController->bRapidFireCounter = 0;
-		} else{
-			pcController->bRapidFireCounter = pcController->bRapidFireCounter + 1;
-		}
-	}
-
-	if( pcController->bDiagStretch && ( lAxisValueX || lAxisValueY ))
-	{
-		float X = fabs(lAxisValueX / 32768.f);
-		float Y = fabs(lAxisValueY / 32768.f);
-		if (Y > X)
-			std::swap(X, Y);
-
-		auto slope = [](float d) { return (1 - d) / d; };
-        auto unslope = [](float s) { return 1 / (1 + s); };
-
-		float toSlope = slope(70.f / 85.f);
-		float fromSlope = slope(70.f / 85.f - pcController->bDiagStretch / 500.f);
-
-		float fromAvg = X + fromSlope * Y;
-		float toAvg = X + toSlope * Y;
-
-		float fullMultiplier = fromAvg / toAvg;
-		float addition = fullMultiplier - 1;
-		float dampening = fromAvg;
-
-		float multiplier = 1.f + addition * dampening;
-		float maxMultiplier = 1.f / max(X, Y);
-		if (multiplier > maxMultiplier)
-			multiplier = maxMultiplier;
-
-		*pdwData = MAKELONG(w_Buttons,
-							MAKEWORD(	(BYTE)(min( max( MINAXISVALUE, (long)(lAxisValueX * d_ModifierX * multiplier)), MAXAXISVALUE) / N64DIVIDER ),
-										(BYTE)(min( max( MINAXISVALUE, (long)(lAxisValueY * d_ModifierY * multiplier)), MAXAXISVALUE) / N64DIVIDER )));
-	}
-	else
-	{
-		*pdwData = MAKELONG(w_Buttons,
-							MAKEWORD(	(BYTE)(min( max( MINAXISVALUE, (long)(lAxisValueX * d_ModifierX )), MAXAXISVALUE) / N64DIVIDER ),
-										(BYTE)(min( max( MINAXISVALUE, (long)(lAxisValueY * d_ModifierY )), MAXAXISVALUE) / N64DIVIDER )));
-	}
-	
-
-	return true;
-}
-
-bool InitDirectInput( HWND hWnd )
-{
-	//If we havent already got the DLL then lets load it
-#ifdef DOWS
-	if( g_hDirectInputDLL == NULL )
-		g_hDirectInputDLL = LoadLibrary( _T( "dinput.dll" ));
-#else
-	if( g_hDirectInputDLL == NULL )
-		g_hDirectInputDLL = LoadLibrary( _T( "dinput8.dll" ));
-#endif
-
-	//If we failed to load in the dll then spit out an error
-	if( g_hDirectInputDLL == NULL )
-		ErrorMessage(IDS_ERR_DINOTFOUND, 0, false);
-	else if( !g_pDIHandle ) // is NULL if not yet initialized
-	{
-		//Inititalize a handle for the directinput
-		HRESULT (WINAPI *lpGetDIHandle)( HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN ) = NULL;
-		//Get the function for creating the direct input interface
-		lpGetDIHandle = (HRESULT (WINAPI *)( HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN ))GetProcAddress( g_hDirectInputDLL, "DirectInput8Create" );
-
-		//If we have set the variable succesfully then continual
-		if( lpGetDIHandle != NULL )
-		{
-			HRESULT hr;
-			//create the direct input handle
-			hr = lpGetDIHandle( g_strEmuInfo.hinst, DIRECTINPUT_VERSION, IID_IDirectInput8, (LPVOID*)&g_pDIHandle, NULL );
-			
-			//if we failed to create the handle, unload the library
-			if( FAILED( hr ))
-			{
-				ErrorMessage(IDS_ERR_DICREATE, 0, false);
-				g_pDIHandle = NULL;
-				FreeLibrary( g_hDirectInputDLL );
-				g_hDirectInputDLL = NULL;
-			}
-		}
-	}
-
-	return (g_pDIHandle != NULL);
-}
-
-// release a DirectInput device.  We don't need it anymore.
-void ReleaseDevice( LPDIRECTINPUTDEVICE8 &lpDirectInputDevice )
-{
-	if( lpDirectInputDevice != NULL)
-	{
-		lpDirectInputDevice->Unacquire();
-		lpDirectInputDevice->Release();
-		lpDirectInputDevice = NULL;
-	}
-	return;
-}
-
-// release a DirectInput effect.  We don't need it anymore.
-void ReleaseEffect( LPDIRECTINPUTEFFECT &lpDirectEffect )
-{
-	if( lpDirectEffect != NULL)
-	{
-		// should unload the effect on release, I hope
-		lpDirectEffect->Release();
-		lpDirectEffect = NULL;
-	}
-	return;
-}
-
-// release our DirectInput effects and devices, our DirectInput handle, and then unload dinput library
-void FreeDirectInput ()
-{
-	int i;
-	// release effects
-	for( i = 0; i < ARRAYSIZE( g_apdiEffect ); ++i )
-		ReleaseEffect( g_apdiEffect[i] );
-	ZeroMemory( g_apdiEffect, sizeof(g_apdiEffect) );
-
-	// release FF devices
-	for( i = 0; i < ARRAYSIZE(g_apFFDevice); ++i )
-		ReleaseDevice( g_apFFDevice[i] );
-	ZeroMemory( g_apFFDevice, sizeof(g_apFFDevice) );
-
-	// release normal devices
-	for( i = 0; i < g_nDevices; i++ )
-		ReleaseDevice( g_devList[i].didHandle );
-	ZeroMemory( g_devList, sizeof(g_devList) );
-	g_nDevices = 0;
-
-	// release mouse device
-	ReleaseDevice( g_sysMouse.didHandle );
-	ZeroMemory( &g_sysMouse, sizeof(g_sysMouse) );
-
-    // Release any DirectInput handles.
-	if( g_pDIHandle != NULL )
-	{
-		g_pDIHandle->Release();
-		g_pDIHandle = NULL;
-	}
-	// Unload the library.
-	if( g_hDirectInputDLL != NULL )
-	{
-		FreeLibrary( g_hDirectInputDLL );
-		g_hDirectInputDLL = NULL;
-	}
-	return;
-}
-
-// Acquire our device.  Our device might get unacquired for many many reasons, and we need to be able to reacquire it to get input again.
-// We use this a LOT.
-inline HRESULT AcquireDevice( LPDIRECTINPUTDEVICE8 lpDirectInputDevice )
-{
-	HRESULT hResult = lpDirectInputDevice->Acquire();
-	for( int iRetry = 0; hResult == DIERR_INPUTLOST && iRetry < ACQUIRE_MAX_RETRIES; ++iRetry )
-		hResult = lpDirectInputDevice->Acquire();
-	if( SUCCEEDED( hResult ))
-		lpDirectInputDevice->Poll();
-	return hResult;
-}
-
-// Called by the DirectInput enumerator for each FF device. What kind of force feedback effects does this device support?  We'll store it in pvRef.
-BOOL CALLBACK EnumGetEffectTypes( LPCDIEFFECTINFO pdei, LPVOID pvRef )
-{
-	BYTE bFFType = *(LPBYTE)pvRef;
-	bFFType |= ( pdei->dwEffType & DIEFT_CONSTANTFORCE )	? RUMBLE_CONSTANT : 0;
-	bFFType |= ( pdei->dwEffType & DIEFT_RAMPFORCE )		? RUMBLE_RAMP : 0;
-	bFFType |= ( pdei->dwEffType & DIEFT_CONDITION )		? RUMBLE_CONDITION : 0;
-	bFFType |= ( pdei->dwEffType & DIEFT_PERIODIC )			? RUMBLE_PERIODIC : 0;
-	bFFType |= ( pdei->dwEffType & DIEFT_CUSTOMFORCE )		? RUMBLE_CUSTOM : 0;
-	*(WORD*)pvRef = bFFType;
-	return DIENUM_CONTINUE;
-}
-
-// Called by the DirectInput enumerator for each attached DI device.  We use it to make a list of devices.
-// EnumMakeDeviceList has been rewritten. --rabid
-BOOL CALLBACK EnumMakeDeviceList( LPCDIDEVICEINSTANCE lpddi, LPVOID pvRef )
-{
-	if (IsEqualGUID(g_sysMouse.guidInstance, lpddi->guidInstance))
-		return DIENUM_CONTINUE;
-
-	for (int i = 0; i < g_nDevices; i++)
-		if (IsEqualGUID(g_devList[i].guidInstance, lpddi->guidInstance))
-			return ( g_nDevices < ARRAYSIZE(g_devList) ) ? DIENUM_CONTINUE : DIENUM_STOP;
-
-	if (g_nDevices < ARRAYSIZE(g_devList)) // our buffer isn't full yet and the device doesn't already exist in our table
-	{
-		lstrcpyn( g_devList[g_nDevices].szProductName, lpddi->tszProductName, MAX_PATH );
-		g_devList[g_nDevices].dwDevType = lpddi->dwDevType;
-		g_devList[g_nDevices].guidInstance = lpddi->guidInstance;
-
-		g_devList[g_nDevices].bProductCounter = 0; // counting similar devices
-		for( int i = 0; i < g_nDevices; ++i )
-		{
-			if( !lstrcmp( lpddi->tszProductName, g_devList[i].szProductName ))
-			{
-				if( g_devList[g_nDevices].bProductCounter == 0 )
-				{
-					g_devList[g_nDevices].bProductCounter = 2;
-					if( g_devList[i].bProductCounter == 0 )
-						g_devList[i].bProductCounter = 1;
-				}
-				else
-					g_devList[g_nDevices].bProductCounter++; // give em instance numbers
-			}
-		}
-
-		if( !lstrcmp( lpddi->tszProductName, _T( STRING_ADAPTOID )))
-			g_devList[g_nDevices].bEffType = RUMBLE_DIRECT;
-		else
-			g_devList[g_nDevices].bEffType = RUMBLE_NONE;
-
-		if ( GetInputDevice(g_strEmuInfo.hMainWindow, g_devList[g_nDevices].didHandle, lpddi->guidInstance, lpddi->dwDevType, lpddi, DIB_DEVICE) )
-		{
-			g_devList[g_nDevices].didHandle->EnumEffects( EnumGetEffectTypes, &g_devList[g_nDevices].bEffType, DIEFT_ALL );		
-			g_nDevices++;
-		}
-		else
-			ZeroMemory(&g_devList[g_nDevices], sizeof(DEVICE));
-	}
-
-	return ( g_nDevices < ARRAYSIZE(g_devList) ) ? DIENUM_CONTINUE : DIENUM_STOP;
-}
-
-// Called by an enumerator in GetInputDevice to determine if a device is attached at all.
-BOOL CALLBACK EnumIsDeviceAvailable( LPCDIDEVICEINSTANCE lpddi, LPVOID pvRef )
-{
-	if( lpddi->guidInstance == *(GUID*)((LPVOID*)pvRef)[0] )
-	{
-		*(bool*)((LPVOID*)pvRef)[1] = true;
-		return DIENUM_STOP;
-	}
-
-	return DIENUM_CONTINUE;
-}
-
-// Called by an axis enumerator in GetInputDevice.  Set the min and max range so we can pass the rec'd value right to the emulator.
-BOOL CALLBACK EnumSetObjectsAxis( LPCDIDEVICEOBJECTINSTANCE lpddoi, LPVOID pvRef)
-{
-	LPDIRECTINPUTDEVICE8 lpDirectInputDevice = (LPDIRECTINPUTDEVICE8)pvRef;
-	DIPROPRANGE diprg; 
-
-	diprg.diph.dwSize       = sizeof(DIPROPRANGE);
-	diprg.diph.dwHeaderSize = sizeof(DIPROPHEADER);
-	diprg.diph.dwHow        = DIPH_BYID;
-	diprg.diph.dwObj        = lpddoi->dwType;
-	diprg.lMin              = MINAXISVALUE;
-	diprg.lMax              = MAXAXISVALUE;
-	
-	lpDirectInputDevice->SetProperty(DIPROP_RANGE, &diprg.diph); // HACK: Usually works, but not all devices support setting range.
-
-	return DIENUM_CONTINUE;
-}
-
-// **if passed an existing DirectInputDevice which matches gGuid
-//		unacquires it, and sets its cooperative level (reinitialize)
-// **if the existing device does not match the passed gGuid, the existing device is released
-// **if no device was passed or gGuid did not match
-//		searches for the controller matching gGuid in connected and available devices
-//		creates a DirectInputDevice
-//		sets its data format
-//		sets its cooperative level
-//		for joysticks, calls EnumSetObjectsAxis for each axis
-// GetInputDevice always leaves the returned device in an UNACQUIRED state.
-bool GetInputDevice(HWND hWnd, LPDIRECTINPUTDEVICE8& lpDirectInputDevice, GUID gGuid, DWORD dwDevType, LPCDIDEVICEINSTANCE lpddi /*nullable if unavailable*/, DWORD dwCooperativeLevel)
-{
-	DebugWriteA("GetInputDevice: gGuid is {%08.8lX-%04.4hX-%04.4hX-%02.2X%02.2X-%02.2X%02.2X%02.2X%02.2X%02.2X%02.2X}\n", gGuid.Data1, gGuid.Data2, gGuid.Data3, gGuid.Data4[0], gGuid.Data4[1], gGuid.Data4[2], gGuid.Data4[3], gGuid.Data4[4], gGuid.Data4[5], gGuid.Data4[6], gGuid.Data4[7]);
-	if( lpDirectInputDevice != NULL)
-	{
-		DIDEVICEINSTANCE didDev;
-		didDev.dwSize = sizeof(DIDEVICEINSTANCE);
-		lpDirectInputDevice->GetDeviceInfo( &didDev );
-
-		if( didDev.guidInstance == gGuid )
-		{	// we've already gotten this device; unacquire it and initialize
-			DebugWriteA("GetInputDevice: already created, attempting to reinit\n");
-			lpDirectInputDevice->Unacquire();
-			lpDirectInputDevice->SetCooperativeLevel( hWnd, dwCooperativeLevel );
-			return true;
-		}
-		else
-			ReleaseDevice( lpDirectInputDevice );
-	}
-
-	HRESULT hResult;
-	
-	LPCDIDATAFORMAT ppDiDataFormat = NULL;
-	bool Success = false;
-
-	switch( LOBYTE(dwDevType) )
-	{
-		
-	case DI8DEVTYPE_KEYBOARD:
-		ppDiDataFormat = &c_dfDIKeyboard;
-		break;
-
-	case DI8DEVTYPE_MOUSE:
-		ppDiDataFormat = &c_dfDIMouse2;
-		break;
-
-	default: // assume everything else is a gamepad; probably not the best idea but it works
-		ppDiDataFormat = &c_dfDIJoystick;
-		break;
-	}
-
-	bool bDeviceAvailable = false;
-		
-	VOID* aRef[2] = { &gGuid, &bDeviceAvailable };
-		
-	// for each available device in our dwDevType category, run EnumIsDeviceAvailable with params "aRef"
-	if (lpddi)
-	{
-		bDeviceAvailable = TRUE;
-	}
-	else
-	{
-		g_pDIHandle->EnumDevices(DI8DEVCLASS_ALL, EnumIsDeviceAvailable, (LPVOID)aRef, DIEDFL_ATTACHEDONLY);
-	}
-		
-	if( !bDeviceAvailable )
-	{
-		DebugWriteA("GetInputDevice: Device does not appear available\n");
-		return false;
-	}
-		
-	hResult = g_pDIHandle->CreateDevice( gGuid, &lpDirectInputDevice, NULL );
-	
-	if( SUCCEEDED( hResult ))
-	{
-		hResult = lpDirectInputDevice->SetDataFormat( ppDiDataFormat );
-		hResult = lpDirectInputDevice->SetCooperativeLevel( hWnd, dwCooperativeLevel );
-		
-		Success = SUCCEEDED( hResult );
-		if (!Success)
-		{
-			DebugWriteA("GetInputDevice: SetCooperativeLevel failed\n");
-		}
-	}
-	else
-		DebugWriteA("GetInputDevice: CreateDevice failed\n");
-
-	if (Success && (ppDiDataFormat == &c_dfDIJoystick))
-	{
-		lpDirectInputDevice->EnumObjects(EnumSetObjectsAxis, lpDirectInputDevice, DIDFT_AXIS);
-	}
-
-	return Success;
-}
-
-// How many force feedback axes (motors) does our device have?  We want to rumble them all.
-BOOL CALLBACK EnumCountFFAxes( LPCDIDEVICEOBJECTINSTANCE lpddoi, LPVOID pnAxes )
-{
-	*(DWORD*)pnAxes += 1;
-	return DIENUM_CONTINUE;
-}
-
-// Create a force feedback effect handle and downloads the effect.  Parameters are self-explanatory.
-bool CreateEffectHandle( HWND hWnd, LPDIRECTINPUTDEVICE8 lpDirectInputDevice, LPDIRECTINPUTEFFECT &pDIEffect, BYTE bRumbleTyp, long lStrength )
-{
-	if( pDIEffect )
-		ReleaseEffect( pDIEffect );
-
-	if( !lpDirectInputDevice || bRumbleTyp == RUMBLE_DIRECT )
-		return false;	
-
-	DWORD nAxes = 0;
-	DWORD rgdwAxes[] = { DIJOFS_X, DIJOFS_Y };
-
-	HRESULT hResult;
-
-	// count the FF - axes of the joystick
-	lpDirectInputDevice->EnumObjects( EnumCountFFAxes, &nAxes, DIDFT_FFACTUATOR | DIDFT_AXIS );
-
-	if( nAxes == 0 )
-		return false;
-	nAxes = min( nAxes, 2 );
-
-
-	// Must be unaquired for setting stuff like Co-op Level
-	hResult = lpDirectInputDevice->Unacquire();
-	//FF Requires EXCLUSIVE LEVEL, took me hours to find the reason why it wasnt working
-	hResult = lpDirectInputDevice->SetCooperativeLevel( hWnd, DIB_FF );
-
-	// fail if we can't set coop level --rabid
-	if (hResult != DI_OK)
-	{
-		DebugWriteA("CreateEffectHandle: couldn't set coop level: %08X\n", hResult);
-		return false;
-	}
-
-    // Since we will be playing force feedback effects, we should disable the
-    // auto-centering spring.
-	DIPROPDWORD dipdw;
-    dipdw.diph.dwSize       = sizeof(DIPROPDWORD);
-    dipdw.diph.dwHeaderSize = sizeof(DIPROPHEADER);
-    dipdw.diph.dwObj        = 0;
-    dipdw.diph.dwHow        = DIPH_DEVICE;
-    dipdw.dwData            = FALSE;
-	
-	hResult = lpDirectInputDevice->SetProperty( DIPROP_AUTOCENTER, &dipdw.diph );
-
-	LONG rglDirection[] = { 1, 1 };
-	LPGUID EffectGuid;
-    DIEFFECT eff;
-    ZeroMemory( &eff, sizeof(eff) );
-
-	eff.dwSize                  = sizeof(DIEFFECT);
-	eff.dwFlags                 = DIEFF_CARTESIAN | DIEFF_OBJECTOFFSETS;
-	eff.dwGain                  = lStrength * 100;
-    eff.dwTriggerButton         = DIEB_NOTRIGGER;
-    eff.dwTriggerRepeatInterval = 0;
-    eff.cAxes                   = nAxes; //Number of Axes
-    eff.rgdwAxes                = rgdwAxes;
-    eff.rglDirection            = rglDirection;
-    eff.lpEnvelope              = NULL;
-	eff.dwStartDelay            = 0;
-
-	DICONSTANTFORCE cf;
-	DIRAMPFORCE rf;
-	DIPERIODIC pf;
-
-	switch( bRumbleTyp )
-	{
-	case RUMBLE_CONSTANT:
-		EffectGuid = (GUID*)&GUID_ConstantForce;
-
-		eff.dwDuration              = 150000; // microseconds
-		eff.dwSamplePeriod          = 0;
-		eff.cbTypeSpecificParams    = sizeof(DICONSTANTFORCE);
-		eff.lpvTypeSpecificParams   = &cf;
-
-		cf.lMagnitude = 10000;
-		break;
-	case RUMBLE_RAMP:
-		EffectGuid = (GUID*)&GUID_RampForce;
-		
-		eff.dwDuration              = 300000; // microseconds
-		eff.dwSamplePeriod          = 0;
-		eff.cbTypeSpecificParams    = sizeof(DIRAMPFORCE);
-		eff.lpvTypeSpecificParams   = &rf;
-
-		rf.lStart = 10000;
-		rf.lEnd = 2000;
-		break;
-	
-	case RUMBLE_CONDITION:
-	case RUMBLE_PERIODIC:
-		EffectGuid = (GUID*)&GUID_Sine;
-
-		eff.dwDuration              = 150000; // microseconds
-		eff.dwSamplePeriod          = 0;
-		eff.cbTypeSpecificParams    = sizeof(DIPERIODIC);
-		eff.lpvTypeSpecificParams   = &pf;
-
-		pf.dwMagnitude = 10000;
-		pf.lOffset = 0;
-		pf.dwPhase = 0;
-		pf.dwPeriod = 2000;
-		break;
-
-	case RUMBLE_NONE:
-	case RUMBLE_CUSTOM:
-	default:
-		return false;
-	}
-
-	hResult = lpDirectInputDevice->CreateEffect( *EffectGuid, &eff, &pDIEffect, NULL );
-
-	if (hResult == DI_OK)
-	{
-		hResult = lpDirectInputDevice->Acquire();
-		hResult = pDIEffect->Download();
-	}
-	else
-	{
-		DebugWriteA("CreateEffectHandle: didn't CreateEffect: %08X\n", hResult);
-	}
-	return SUCCEEDED( hResult );
-}
-
-// Counts how many of each type of button assignment (keyboard, mouse, gamepad)
-DWORD CountControllerStructDevs( CONTROLLER *pController )
-{
-	BYTE bMouse = 0, bKeyboard = 0, bGamePad = 0;
-	BYTE bDType;
-
-	bool fModifier = ( pController->pModifiers != NULL );
-	int i = ( fModifier ) ? pController->nModifiers : ARRAYSIZE( pController->aButton );
-	i--;
-
-	for( ; i >= 0 || fModifier; --i )
-	{
-		if( i < 0 )
-		{
-			i = ARRAYSIZE( pController->aButton ) - 1;
-			fModifier = false;
-		}
-
-		bDType = ( fModifier )	? pController->pModifiers[i].btnButton.bBtnType
-								: pController->aButton[i].bBtnType;
-
-		switch( bDType )
-		{
-		case DT_JOYBUTTON:
-		case DT_JOYAXE:
-		case DT_JOYSLIDER:
-		case DT_JOYPOV:
-			++bGamePad;
-			break;
-
-		case DT_KEYBUTTON:
-			++bKeyboard;
-			break;
-
-		case DT_MOUSEBUTTON:
-		case DT_MOUSEAXE:
-			++bMouse;
-			break;
-		}
-	}
-
-	pController->fGamePad	= bGamePad != 0;
-	pController->fKeyboard	= bKeyboard != 0;
-	pController->fMouse		= bMouse != 0;
-
-	return MAKELONG( MAKEWORD( bGamePad, bMouse ), MAKEWORD( bKeyboard, ( bMouse + bKeyboard + bGamePad )));
-}
-
-
-void UpdateDeviceUsage()
-{
-	int i, j;
-
-	for( i = 0; i < g_nDevices; ++i )
-		g_devList[i].fInUse = false;
-	g_sysMouse.fInUse = false;
-
-	for( i = 0; i < ARRAYSIZE( g_pcControllers ); ++i )
-	{
-		if( !g_pcControllers[i].fPlugged )
-			continue;
-
-		for( j = 0; j < ARRAYSIZE( g_pcControllers[i].aButton ); ++j )
-			if( g_pcControllers[i].aButton[j].parentDevice )
-				g_pcControllers[i].aButton[j].parentDevice->fInUse = true;
-
-		for( j = 0; j < g_pcControllers[i].nModifiers; ++j )
-			if( g_pcControllers[i].pModifiers[j].btnButton.parentDevice )
-				g_pcControllers[i].pModifiers[j].btnButton.parentDevice->fInUse = true;
-	}
-
-	for( i = 0; i < ARRAYSIZE( g_scShortcuts.Player ); ++i )
-		for( j = 0; j < SC_TOTAL; ++j )
-			if( g_scShortcuts.Player[i].aButtons[j].parentDevice )
-				g_scShortcuts.Player[i].aButtons[j].parentDevice->fInUse = true;
-
-	if( g_scShortcuts.bMouseLock.parentDevice )
-		g_scShortcuts.bMouseLock.parentDevice->fInUse = true;
-
-	for( i = 0; i < g_nDevices; ++i )
-		if( !g_devList[i].fInUse )
-			NeutralizeDeviceState( g_devList[i] );
-
-	if( !g_sysMouse.fInUse )
-		NeutralizeDeviceState( g_sysMouse );
-}
-
-// PrepareInputDevices rewritten --rabid
-bool PrepareInputDevices()
-{
-	bool fKeyboard = false;
-	bool fMouse = false;
-	bool fGamePad = false;
-
-	for( int i = 0; i < ARRAYSIZE( g_pcControllers ); ++i )
-	{
-		if( g_pcControllers[i].fPlugged )
-		{
-			CountControllerStructDevs( &g_pcControllers[i] );
-
-			fKeyboard |= g_pcControllers[i].fKeyboard != 0;
-			fMouse |= g_pcControllers[i].fMouse != 0;
-			fGamePad |= ( g_pcControllers[i].fGamePad != 0); // we'll assume for now that there's a gamepad to go with those buttons
-		}
-
-		ReleaseEffect( g_apdiEffect[i] );
-		if( g_pcControllers[i].guidFFDevice != GUID_NULL && GetInputDevice( g_strEmuInfo.hMainWindow, g_apFFDevice[i], g_pcControllers[i].guidFFDevice, DI8DEVTYPE_JOYSTICK, nullptr, DIB_FF )) // not necessarily a joystick type device, but we don't use the data anyway
-		{
-			DIDEVICEINSTANCE diDev;
-			diDev.dwSize = sizeof( DIDEVICEINSTANCE );
-
-			g_apFFDevice[i]->GetDeviceInfo( &diDev );
-
-			if( !lstrcmp( diDev.tszProductName, _T( STRING_ADAPTOID )))
-			{
-				g_pcControllers[i].fIsAdaptoid = 1;
-				DebugWriteA("FF device on controller %d is of type Adaptoid\n", i+1);
-			}
-			else
-			{
-				g_pcControllers[i].fIsAdaptoid = 0;
-			}
-
-			if ( CreateEffectHandle( i, g_pcControllers[i].bRumbleTyp, g_pcControllers[i].bRumbleStrength ) )
-			{
-				AcquireDevice( g_apFFDevice[i] );
-				DebugWriteA("Got FF device %d\n", i);
-			}
-			else
-				DebugWriteA("Couldn't get FF device: CreateEffectHandle failed!\n");
+			eff.cbTypeSpecificParams = sizeof(constant);
+			eff.lpvTypeSpecificParams = &constant;
 		}
 		else
 		{
-			ReleaseDevice( g_apFFDevice[i] );
-			DebugWriteA("Didn't get FF device %d\n", i);
+			eff.cbTypeSpecificParams = sizeof(periodic);
+			eff.lpvTypeSpecificParams = &periodic;
 		}
+
+		LPDIRECTINPUTEFFECT pEffect = nullptr;
+		if (FAILED(pDev->CreateEffect(type == RumbleType::Constant ? GUID_ConstantForce : GUID_Sine, &eff, &pEffect, nullptr)))
+			return nullptr;
+		return pEffect;
 	}
 
-	if( fMouse )
+	void DestroyEffect(LPDIRECTINPUTEFFECT &pEffect)
 	{
-		if( !g_sysMouse.didHandle )
-		{
-			if( GetInputDevice( g_strEmuInfo.hMainWindow, g_sysMouse.didHandle, GUID_SysMouse, DI8DEVTYPE_MOUSE, nullptr, g_bExclusiveMouse ? DIB_MOUSE : DIB_KEYBOARD ))
-			{
-				AcquireDevice( g_sysMouse.didHandle );
-			}
-		}
+		if (!pEffect)
+			return;
+		pEffect->Stop();
+		pEffect->Release();
+		pEffect = nullptr;
 	}
-	else
+
+	enum : DWORD
 	{
-		g_bExclusiveMouse = false;
-	}
+		ADAPTOID_CMD_RUMBLE = 0x7834BB08,	// DWORD 0 = stop, 1 = go
+		ADAPTOID_CMD_STATUS = 0x7834BB0C,	// initialize pak, returns the pak status flags
+		ADAPTOID_CMD_READ_PAK = 0x7834BB0D,	// DWORD address in, 32 bytes out
+		ADAPTOID_CMD_WRITE_PAK = 0x7834BB0E, // DWORD address + 32 bytes in
+	};
 
-	UpdateDeviceUsage();
-
-	return true;
 }
 
-static HCMNOTIFICATION g_hHotplugNotify = NULL;
-static std::atomic<bool> g_bHotplugPending{ false };
-static std::atomic<DWORD> g_dwHotplugDeadline{ 0 };
+CRITICAL_SECTION HotplugWatcher::s_csRef;
+LONG HotplugWatcher::s_nRef = 0;
+HCMNOTIFICATION HotplugWatcher::s_hNotify = nullptr;
+std::atomic<DWORD> HotplugWatcher::s_dwSeq(0);
+std::atomic<DWORD> HotplugWatcher::s_dwLastEventTick(0);
 
-static DWORD CALLBACK OnHidInterfaceChange( HCMNOTIFICATION hNotify, PVOID pContext, CM_NOTIFY_ACTION Action, PCM_NOTIFY_EVENT_DATA pEventData, DWORD dwEventDataSize )
+namespace
 {
-	if( Action == CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL || Action == CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL )
-	{
-		g_dwHotplugDeadline = GetTickCount() + HOTPLUG_DEBOUNCE_MS;
-		g_bHotplugPending = true;
-	}
+	typedef CONFIGRET(WINAPI *PFN_CM_Register_Notification)(PCM_NOTIFY_FILTER, PVOID, PCM_NOTIFY_CALLBACK, PHCMNOTIFICATION);
+	typedef CONFIGRET(WINAPI *PFN_CM_Unregister_Notification)(HCMNOTIFICATION);
+	HMODULE g_hCfgMgr = nullptr;
+	PFN_CM_Unregister_Notification g_pfnUnregister = nullptr;
+	bool g_fTimerSource = true;
+}
 
+void HotplugWatcher::ProcessAttach() { InitializeCriticalSection(&s_csRef); }
+void HotplugWatcher::ProcessDetach() { DeleteCriticalSection(&s_csRef); }
+
+void HotplugWatcher::AddRef()
+{
+	EnterCriticalSection(&s_csRef);
+	if (s_nRef++ == 0)
+	{
+		g_hCfgMgr = LoadLibraryA("cfgmgr32.dll");
+		auto pfnRegister = g_hCfgMgr ? (PFN_CM_Register_Notification)GetProcAddress(g_hCfgMgr, "CM_Register_Notification") : nullptr;
+		g_pfnUnregister = g_hCfgMgr ? (PFN_CM_Unregister_Notification)GetProcAddress(g_hCfgMgr, "CM_Unregister_Notification") : nullptr;
+		if (pfnRegister && g_pfnUnregister)
+		{
+			CM_NOTIFY_FILTER filter;
+			memset(&filter, 0, sizeof(filter));
+			filter.cbSize = sizeof(filter);
+			filter.FilterType = CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE;
+			filter.u.DeviceInterface.ClassGuid = {0x4d1e55b2, 0xf16f, 0x11cf, {0x88, 0xcb, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30}}; // GUID_DEVINTERFACE_HID
+			if (pfnRegister(&filter, nullptr, OnNotify, &s_hNotify) == CR_SUCCESS)
+				g_fTimerSource = false;
+			else
+				s_hNotify = nullptr;
+		}
+	}
+	LeaveCriticalSection(&s_csRef);
+}
+
+void HotplugWatcher::Release()
+{
+	EnterCriticalSection(&s_csRef);
+	if (--s_nRef == 0)
+	{
+		if (s_hNotify && g_pfnUnregister)
+			g_pfnUnregister(s_hNotify);
+		s_hNotify = nullptr;
+		if (g_hCfgMgr)
+			FreeLibrary(g_hCfgMgr);
+		g_hCfgMgr = nullptr;
+		g_pfnUnregister = nullptr;
+		g_fTimerSource = true;
+	}
+	LeaveCriticalSection(&s_csRef);
+}
+
+DWORD HotplugWatcher::Sequence()
+{
+	return g_fTimerSource ? GetTickCount() / HOTPLUG_POLL_MS : s_dwSeq.load();
+}
+
+DWORD HotplugWatcher::LastEventTick()
+{
+	return g_fTimerSource ? (GetTickCount() / HOTPLUG_POLL_MS) * HOTPLUG_POLL_MS : s_dwLastEventTick.load();
+}
+
+DWORD CALLBACK HotplugWatcher::OnNotify(HCMNOTIFICATION, PVOID, CM_NOTIFY_ACTION action, PCM_NOTIFY_EVENT_DATA pData, DWORD)
+{
+	if (action == CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL)
+	{
+		s_dwLastEventTick = GetTickCount();
+		s_dwSeq++;
+	}
 	return ERROR_SUCCESS;
 }
 
-void StartDeviceWatcher()
+const DEVICESTATE DInputDeviceSet::s_neutralJoy = MakeNeutral(DeviceKind::Pad);
+const DEVICESTATE DInputDeviceSet::s_neutralZero = MakeNeutral(DeviceKind::Keyboard);
+
+typedef HRESULT (*DirectInput8CreateFn)(HINSTANCE hinst, DWORD version, REFIID iid, void **out, IUnknown *outer);
+
+DInputDeviceSet::DInputDeviceSet(HINSTANCE hInst, HWND hWnd, bool fOpenAll, bool fCollectObjectNames)
+	: m_pDI(nullptr), m_hInst(hInst), m_hWnd(hWnd),
+	  m_fOpenAll(fOpenAll), m_fCollectObjectNames(fCollectObjectNames),
+	  m_sysMouse(), m_dwGeneration(1), m_dwHotplugSeqSeen(0),
+	  enumStop_(false), m_fRescanRequested(false), m_fEnumResultReady(false)
 {
-	if( g_hHotplugNotify )
+	HotplugWatcher::AddRef();
+	m_dwHotplugSeqSeen = HotplugWatcher::Sequence();
+
+	if (FAILED(DirectInput8Create(hInst, DIRECTINPUT_VERSION, IID_IDirectInput8A, (void **)&m_pDI, nullptr)))
+		abort();
+
+	m_sysMouse.info.guidInstance = GUID_SysMouse;
+	m_sysMouse.info.productName = "SysMouse"; // name the INI has always used for the system mouse
+	m_sysMouse.info.kind = DeviceKind::Mouse;
+	m_sysMouse.phase = Phase::Closed;
+	m_sysMouse.state = s_neutralZero;
+	if (m_fCollectObjectNames)
+		FillObjectNames(m_sysMouse);
+
+	EnumerateSync();
+	m_enumThread = std::thread(&DInputDeviceSet::EnumThreadMain, this);
+}
+
+DInputDeviceSet::~DInputDeviceSet()
+{
+	if (m_enumThread.joinable())
+	{
+		{
+			std::lock_guard<std::mutex> lock(m_enumMutex);
+			enumStop_ = true;
+		}
+		m_enumCv.notify_one();
+		m_enumThread.join();
+	}
+	for (Device &dev : m_devices)
+		CloseDevice(dev);
+	CloseDevice(m_sysMouse);
+	m_pDI->Release();
+	HotplugWatcher::Release();
+}
+
+DInputDeviceSet::Device &DInputDeviceSet::DeviceAt(DEVICEID id)
+{
+	static Device s_none;
+	if (id == DEVICE_SYSMOUSE)
+		return m_sysMouse;
+	if (id >= 0 && (size_t)id < m_devices.size())
+		return m_devices[id];
+	s_none = Device();
+	s_none.state = s_neutralJoy;
+	return s_none;
+}
+
+const DInputDeviceSet::Device &DInputDeviceSet::DeviceAt(DEVICEID id) const
+{
+	static Device s_none = []
+	{ Device d = Device(); d.state = s_neutralJoy; return d; }();
+	if (id == DEVICE_SYSMOUSE)
+		return m_sysMouse;
+	if (id >= 0 && (size_t)id < m_devices.size())
+		return m_devices[id];
+	return s_none;
+}
+
+bool DInputDeviceSet::IsGamePad(const Device &dev) const { return dev.info.kind == DeviceKind::Pad; }
+
+std::string_view DInputDeviceSet::ObjectName(DEVICEID id, DWORD dwOffset) const
+{
+	const Device &dev = DeviceAt(id);
+	if (dwOffset >= dev.vObjectNames.size())
+		return {};
+	return dev.vObjectNames[dwOffset];
+}
+
+DEVICEID DInputDeviceSet::FindByGuid(REFGUID guid) const
+{
+	if (IsEqualGUID(guid, GUID_NULL))
+		return DEVICE_NONE;
+
+	for (size_t i = 0; i < m_devices.size(); i++)
+		if (IsEqualGUID(m_devices[i].info.guidInstance, guid))
+			return (DEVICEID)i;
+
+	return DEVICE_NONE;
+}
+
+DEVICEID DInputDeviceSet::FindByName(std::string_view productName, BYTE bProductCounter, bool fFindSimilar) const
+{
+	DEVICEID first = DEVICE_NONE, last = DEVICE_NONE;
+	for (size_t i = 0; i < m_devices.size(); i++)
+	{
+		const DEVICEINFO &info = m_devices[i].info;
+		if (info.productName != productName)
+			continue;
+		if (info.bProductCounter == bProductCounter)
+			return (DEVICEID)i;
+		if (first == DEVICE_NONE)
+			first = (DEVICEID)i;
+
+		last = (DEVICEID)i;
+	}
+	if (!fFindSimilar)
+		return DEVICE_NONE;
+	return bProductCounter > 0 ? last : first;
+}
+
+DEVICEID DInputDeviceSet::Resolve(const DEVICEKEY &key) const
+{
+	if (key.kind == DeviceKind::Mouse)
+		return DEVICE_SYSMOUSE;
+	DEVICEID id = FindByGuid(key.guid);
+	if (id != DEVICE_NONE)
+		return id;
+	if (key.kind == DeviceKind::Keyboard)
+	{
+		id = FindByGuid(GUID_SysKeyboard);
+		if (id != DEVICE_NONE)
+			return id;
+	}
+	return FindByName(key.productName, key.bProductCounter, true);
+}
+
+DEVICEKEY DInputDeviceSet::KeyFor(DEVICEID id, DeviceKind kind) const
+{
+	const DEVICEINFO &info = DeviceAt(id).info;
+	DEVICEKEY key = {};
+	key.guid = info.guidInstance;
+	key.productName = info.productName;
+	key.bProductCounter = info.bProductCounter;
+	key.kind = kind;
+	return key;
+}
+
+void DInputDeviceSet::SetWanted(DEVICEID id, DWORD dwCoopLevel)
+{
+	if (id != DEVICE_SYSMOUSE && (id < 0 || (size_t)id >= m_devices.size()))
+		return;
+	Device &dev = DeviceAt(id);
+	if (dev.dwWantedCoop == dwCoopLevel)
+		return;
+	dev.dwWantedCoop = dwCoopLevel;
+	if (!dev.pHandle)
 		return;
 
-	CM_NOTIFY_FILTER filter;
-	ZeroMemory( &filter, sizeof(filter) );
-	filter.cbSize = sizeof(filter);
-	filter.FilterType = CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE;
-	filter.u.DeviceInterface.ClassGuid = GUID_DEVINTERFACE_HID;
+	DWORD want = dwCoopLevel ? dwCoopLevel : DWORD(DISCL_NONEXCLUSIVE | DISCL_BACKGROUND);
+	if (dev.dwCoopLevel == want)
+		return;
 
-	CONFIGRET cr = CM_Register_Notification( &filter, NULL, OnHidInterfaceChange, &g_hHotplugNotify );
+	// Raise/lower the level: it can only change while unacquired.
+	dev.pHandle->Unacquire();
+	HWND hWnd = m_hWnd ? m_hWnd : GetDesktopWindow();
+	if (!m_hWnd)
+		want = (want & ~(DWORD)DISCL_FOREGROUND) | DISCL_BACKGROUND;
 
-	if( cr != CR_SUCCESS )
+	if (FAILED(dev.pHandle->SetCooperativeLevel(hWnd, want)))
 	{
-		DebugWriteA( "DeviceWatcher: CM_Register_Notification failed (%lu)\n", cr );
-		g_hHotplugNotify = NULL;
+		CloseDevice(dev);
+		return;
+	}
+	dev.dwCoopLevel = dwCoopLevel ? dwCoopLevel : DWORD(DISCL_NONEXCLUSIVE | DISCL_BACKGROUND);
+	Neutralize(dev);
+	SetPhase(dev, Phase::Reacquiring);
+	dev.dwPhaseDeadline = 0;
+}
+
+HRESULT DInputDeviceSet::AcquireNow(DEVICEID id)
+{
+	if (id != DEVICE_SYSMOUSE && (id < 0 || (size_t)id >= m_devices.size()))
+		return E_FAIL;
+
+	Device &dev = DeviceAt(id);
+	if (dev.phase == Phase::Disconnected)
+		return E_FAIL;
+	if (!dev.pHandle && !OpenDevice(dev))
+		return E_FAIL;
+	if (dev.phase == Phase::Settling || dev.phase == Phase::Active)
+		return DI_OK;
+
+	HRESULT hr = E_FAIL;
+	TryAcquire(dev, true, &hr);
+	return hr;
+}
+
+LPDIRECTINPUTDEVICE8 DInputDeviceSet::AcquiredHandle(DEVICEID id)
+{
+	if (id != DEVICE_SYSMOUSE && (id < 0 || (size_t)id >= m_devices.size()))
+		return nullptr;
+
+	Device &dev = DeviceAt(id);
+	if (!dev.pHandle || (dev.phase != Phase::Settling && dev.phase != Phase::Active))
+		return nullptr;
+
+	return dev.pHandle;
+}
+
+void DInputDeviceSet::Update()
+{
+	DWORD now = GetTickCount();
+
+	CollectEnumerateAsync();
+
+	DWORD seq = HotplugWatcher::Sequence();
+	if (seq != m_dwHotplugSeqSeen && Due(now, HotplugWatcher::LastEventTick() + HOTPLUG_DEBOUNCE_MS))
+	{
+		m_dwHotplugSeqSeen = seq;
+		RequestRescan();
+	}
+
+	for (Device &dev : m_devices)
+	{
+		if (dev.phase == Phase::Disconnected)
+			continue;
+		if (dev.pHandle && !WantsOpen(dev))
+			CloseDevice(dev);
+		if (!dev.pHandle)
+		{
+			Neutralize(dev);
+			if (!WantsOpen(dev) || !Due(now, dev.dwPhaseDeadline) || !OpenDevice(dev))
+				continue;
+		}
+		switch (dev.phase)
+		{
+		case Phase::Reacquiring:
+			TryAcquire(dev);
+			break;
+		case Phase::Settling:
+			if (Due(now, dev.dwPhaseDeadline))
+				SetPhase(dev, Phase::Active);
+			break;
+		case Phase::Active:
+			ReadDevice(dev);
+			break;
+		default:
+			break;
+		}
+	}
+
+	Device &mouse = m_sysMouse;
+	if (mouse.pHandle && !WantsOpen(mouse))
+		CloseDevice(mouse);
+	if (!mouse.pHandle)
+	{
+		Neutralize(mouse);
+		if (WantsOpen(mouse) && Due(now, mouse.dwPhaseDeadline))
+			OpenDevice(mouse);
+	}
+	if (mouse.pHandle)
+	{
+		switch (mouse.phase)
+		{
+		case Phase::Reacquiring:
+			TryAcquire(mouse);
+			break;
+		case Phase::Settling:
+			if (Due(now, mouse.dwPhaseDeadline))
+				SetPhase(mouse, Phase::Active);
+			break;
+		case Phase::Active:
+			ReadDevice(mouse);
+			break;
+		default:
+			break;
+		}
 	}
 }
 
-void StopDeviceWatcher()
+namespace
 {
-	if( !g_hHotplugNotify )
-		return;
-
-	CM_Unregister_Notification( g_hHotplugNotify );
-	g_hHotplugNotify = NULL;
-	g_bHotplugPending = false;
+	void EnumerateInto(LPDIRECTINPUT8 pDI, std::vector<DIDEVICEINSTANCE> &out)
+	{
+		auto cb = [](const DIDEVICEINSTANCE *inst, void *ref) -> BOOL
+		{
+			if (KindOf(inst->dwDevType) != DeviceKind::Mouse)
+				static_cast<std::vector<DIDEVICEINSTANCE> *>(ref)->push_back(*inst);
+			return DIENUM_CONTINUE;
+		};
+		pDI->EnumDevices(DI8DEVCLASS_ALL, cb, &out, DIEDFL_ATTACHEDONLY);
+	}
 }
 
-// g_devList is only ever appended to: BUTTON::parentDevice points into it.
-void RescanInputDevices()
+void DInputDeviceSet::EnumerateSync()
 {
-	if( !g_pDIHandle )
+	std::vector<DIDEVICEINSTANCE> found;
+	EnumerateInto(m_pDI, found);
+	MergeEnumeration(found);
+}
+
+void DInputDeviceSet::RequestRescan()
+{
+	{
+		std::lock_guard<std::mutex> lock(m_enumMutex);
+		m_fRescanRequested = true;
+	}
+	m_enumCv.notify_one();
+}
+
+void DInputDeviceSet::EnumThreadMain()
+{
+	LPDIRECTINPUT8 pDI = nullptr;
+	if (FAILED(DirectInput8Create(m_hInst, DIRECTINPUT_VERSION, IID_IDirectInput8A, (void **)&pDI, nullptr)))
 		return;
 
-	const int nBefore = g_nDevices;
+	std::unique_lock<std::mutex> lock(m_enumMutex);
+	while (!enumStop_)
+	{
+		m_enumCv.wait_for(lock, std::chrono::milliseconds(ENUM_POLL_INTERVAL_MS),
+						  [this]
+						  { return enumStop_ || m_fRescanRequested; });
+		if (enumStop_)
+			break;
+		m_fRescanRequested = false;
 
-	g_pDIHandle->EnumDevices( DI8DEVCLASS_ALL, EnumMakeDeviceList, NULL, DIEDFL_ATTACHEDONLY );
+		lock.unlock();
+		std::vector<DIDEVICEINSTANCE> found;
+		EnumerateInto(pDI, found);
+		lock.lock();
 
-	if( g_nDevices == nBefore )
+		m_vEnumResult = std::move(found);
+		m_fEnumResultReady = true;
+	}
+	lock.unlock();
+	pDI->Release();
+}
+
+bool DInputDeviceSet::CollectEnumerateAsync()
+{
+	std::vector<DIDEVICEINSTANCE> found;
+	{
+		std::lock_guard<std::mutex> lock(m_enumMutex);
+		if (!m_fEnumResultReady)
+			return false;
+		found = std::move(m_vEnumResult);
+		m_vEnumResult.clear();
+		m_fEnumResultReady = false;
+	}
+	MergeEnumeration(found);
+	return true;
+}
+
+void DInputDeviceSet::MergeEnumeration(const std::vector<DIDEVICEINSTANCE> &vFound)
+{
+	std::vector<bool> seen(m_devices.size(), false);
+	for (const DIDEVICEINSTANCE &ddi : vFound)
+	{
+		DEVICEID id = FindByGuid(ddi.guidInstance);
+		if (id == DEVICE_NONE)
+		{
+			AddDevice(ddi);
+			seen.push_back(true);
+			continue;
+		}
+		seen[id] = true;
+		if (m_devices[id].phase == Phase::Disconnected)
+			SetPhase(m_devices[id], Phase::Closed);
+	}
+	for (size_t i = 0; i < seen.size(); i++)
+	{
+		Device &dev = m_devices[i];
+		if (seen[i] || dev.phase == Phase::Disconnected)
+			continue;
+		CloseDevice(dev);
+		Neutralize(dev);
+		SetPhase(dev, Phase::Disconnected);
+	}
+}
+
+// Product counters: the first duplicate of a name turns the original's 0 into 1.
+DEVICEID DInputDeviceSet::AddDevice(const DIDEVICEINSTANCE &ddi)
+{
+	Device dev = Device();
+	dev.info.guidInstance = ddi.guidInstance;
+	dev.info.productName = ddi.tszProductName;
+	dev.info.kind = KindOf(ddi.dwDevType);
+	dev.phase = Phase::Closed;
+	dev.state = MakeNeutral(dev.info.kind);
+
+	BYTE maxCounter = 0;
+	bool dup = false;
+	for (Device &other : m_devices)
+	{
+		if (other.info.productName != dev.info.productName)
+			continue;
+		dup = true;
+		if (other.info.bProductCounter == 0)
+			other.info.bProductCounter = 1;
+		if (other.info.bProductCounter > maxCounter)
+			maxCounter = other.info.bProductCounter;
+	}
+	dev.info.bProductCounter = dup ? (BYTE)(maxCounter + 1) : 0;
+
+	FillObjectNames(dev); // also probes rumble capabilities
+	m_devices.push_back(std::move(dev));
+	m_dwGeneration++;
+	return (DEVICEID)m_devices.size() - 1;
+}
+
+// Short-lived handle: rumble capabilities and, in config mode, object names.
+void DInputDeviceSet::FillObjectNames(Device &dev)
+{
+	DeviceKind kind = dev.info.kind;
+	LPDIRECTINPUTDEVICE8 pDev = nullptr;
+	if (FAILED(m_pDI->CreateDevice(dev.info.guidInstance, &pDev, nullptr)))
 		return;
 
-	DebugWriteA( "Hotplug: picked up %d new device(s), %d total\n",g_nDevices - nBefore, g_nDevices );
+	if (kind == DeviceKind::Pad)
+	{
+		DIDEVCAPS caps;
+		memset(&caps, 0, sizeof(caps));
+		caps.dwSize = sizeof(caps);
+		if (SUCCEEDED(pDev->GetCapabilities(&caps)) && (caps.dwFlags & DIDC_FORCEFEEDBACK))
+		{
+			auto cb = [](const DIEFFECTINFO *info, void *ref) -> BOOL
+			{
+				RumbleType *pType = static_cast<RumbleType *>(ref);
+				if (IsEqualGUID(info->guid, GUID_ConstantForce))
+					*pType |= RumbleType::Constant;
+				if (IsEqualGUID(info->guid, GUID_Sine))
+					*pType |= RumbleType::Periodic;
+				return DIENUM_CONTINUE;
+			};
+			pDev->EnumEffects(cb, &dev.info.effType, DIEFT_ALL);
+		}
+		if (ContainsNoCase(dev.info.productName, "adaptoid"))
+		{
+			dev.info.fAdaptoid = true;
+			dev.info.effType |= RumbleType::Direct;
+		}
+	}
 
-	if( ResolvePendingBindings() )
-		PrepareInputDevices();
+	if (m_fCollectObjectNames && SUCCEEDED(pDev->SetDataFormat(FormatOf(kind))))
+	{
+		dev.vObjectNames.assign(StateSizeOf(kind), std::string());
+		auto cb = [](const DIDEVICEOBJECTINSTANCE *obj, void *ref) -> BOOL
+		{
+			auto *names = static_cast<std::vector<std::string> *>(ref);
+			if (obj->dwOfs < names->size())
+				(*names)[obj->dwOfs] = obj->tszName;
+			return DIENUM_CONTINUE;
+		};
+		pDev->EnumObjects(cb, &dev.vObjectNames, DIDFT_ALL);
+	}
+	pDev->Release();
+}
+
+bool DInputDeviceSet::WantsOpen(const Device &dev) const
+{
+	return dev.phase != Phase::Disconnected && (m_fOpenAll || dev.dwWantedCoop);
+}
+
+bool DInputDeviceSet::OpenDevice(Device &dev)
+{
+	DeviceKind kind = dev.info.kind;
+	dev.dwPhaseDeadline = GetTickCount() + REACQUIRE_INTERVAL_MS;
+	if (FAILED(m_pDI->CreateDevice(dev.info.guidInstance, &dev.pHandle, nullptr)))
+	{
+		dev.pHandle = nullptr;
+		return false;
+	}
+	if (FAILED(dev.pHandle->SetDataFormat(FormatOf(kind))))
+	{
+		CloseDevice(dev);
+		return false;
+	}
+	if (kind == DeviceKind::Mouse)
+	{
+		DIPROPDWORD mode;
+		memset(&mode, 0, sizeof(mode));
+		mode.diph.dwSize = sizeof(mode);
+		mode.diph.dwHeaderSize = sizeof(mode.diph);
+		mode.diph.dwHow = DIPH_DEVICE;
+		mode.dwData = DIPROPAXISMODE_REL;
+		dev.pHandle->SetProperty(DIPROP_AXISMODE, &mode.diph);
+	}
+
+	DWORD coop = dev.dwWantedCoop ? dev.dwWantedCoop : DWORD(DISCL_NONEXCLUSIVE | DISCL_BACKGROUND);
+	DWORD effective = coop;
+	HWND hWnd = m_hWnd;
+	if (!hWnd)
+	{
+		hWnd = GetDesktopWindow();
+		effective = (coop & ~(DWORD)DISCL_FOREGROUND) | DISCL_BACKGROUND;
+	}
+	if (FAILED(dev.pHandle->SetCooperativeLevel(hWnd, effective)))
+	{
+		CloseDevice(dev);
+		return false;
+	}
+	dev.dwCoopLevel = coop;
+	SetPhase(dev, Phase::Reacquiring);
+	dev.dwPhaseDeadline = 0;
+	return true;
+}
+
+void DInputDeviceSet::CloseDevice(Device &dev)
+{
+	if (dev.pHandle)
+	{
+		dev.pHandle->Unacquire();
+		dev.pHandle->Release();
+		dev.pHandle = nullptr;
+	}
+	dev.dwCoopLevel = 0;
+	if (dev.phase != Phase::Disconnected)
+		dev.phase = Phase::Closed;
+}
+
+bool DInputDeviceSet::TryAcquire(Device &dev, bool fForce, HRESULT *phr)
+{
+	DWORD now = GetTickCount();
+	if (!fForce && !Due(now, dev.dwPhaseDeadline))
+		return false;
+
+	if (IsGamePad(dev))
+	{
+		DIPROPRANGE range;
+		memset(&range, 0, sizeof(range));
+		range.diph.dwSize = sizeof(range);
+		range.diph.dwHeaderSize = sizeof(range.diph);
+		range.diph.dwHow = DIPH_BYID;
+		range.lMin = MINAXISVALUE;
+		range.lMax = MAXAXISVALUE;
+		auto cb = [](const DIDEVICEOBJECTINSTANCE *obj, void *ref) -> BOOL
+		{
+			auto *ctx = static_cast<std::pair<LPDIRECTINPUTDEVICE8, DIPROPRANGE *> *>(ref);
+			ctx->second->diph.dwObj = obj->dwType;
+			ctx->first->SetProperty(DIPROP_RANGE, &ctx->second->diph);
+			return DIENUM_CONTINUE;
+		};
+		std::pair<LPDIRECTINPUTDEVICE8, DIPROPRANGE *> ctx(dev.pHandle, &range);
+		dev.pHandle->EnumObjects(cb, &ctx, DIDFT_AXIS);
+	}
+
+	HRESULT hr = dev.pHandle->Acquire();
+	if (phr)
+		*phr = hr;
+	if (SUCCEEDED(hr))
+	{
+		dev.dwAcquireSerial++;
+		Neutralize(dev);
+		SetPhase(dev, Phase::Settling);
+		dev.dwPhaseDeadline = now + SETTLE_MS;
+		return true;
+	}
+	dev.dwPhaseDeadline = now + REACQUIRE_INTERVAL_MS;
+	return false;
+}
+
+void DInputDeviceSet::ReadDevice(Device &dev)
+{
+	dev.pHandle->Poll();
+	DEVICESTATE s;
+	HRESULT hr = dev.pHandle->GetDeviceState(StateSizeOf(dev.info.kind), &s);
+	if (SUCCEEDED(hr))
+	{
+		dev.state = s;
+		return;
+	}
+	Neutralize(dev);
+	SetPhase(dev, Phase::Reacquiring);
+	dev.dwPhaseDeadline = GetTickCount();
+	if (hr != DIERR_INPUTLOST && hr != DIERR_NOTACQUIRED)
+		dev.dwPhaseDeadline += REACQUIRE_INTERVAL_MS; // likely unplugged: back off until the next rescan decides
+}
+
+void DInputDeviceSet::SetPhase(Device &dev, Phase phase)
+{
+	if ((dev.phase == Phase::Disconnected) != (phase == Phase::Disconnected))
+		m_dwGeneration++;
+	dev.phase = phase;
+}
+
+void DInputDeviceSet::Neutralize(Device &dev) const
+{
+	dev.state = IsGamePad(dev) ? s_neutralJoy : s_neutralZero;
+}
+
+GameInput::GameInput(HINSTANCE hInst, const GAMEINPUTDESC &desc)
+	: m_set(hInst, desc.hMainWindow, false, false),
+	  m_hMainWindow(desc.hMainWindow),
+	  m_dwResolvedGeneration(0),
+	  m_fMouseExclusive(desc.fMouseExclusive)
+{
+	m_vSlotKeys = desc.slotKeys;
+	m_vSlotDevice.assign(m_vSlotKeys.size(), DEVICE_NONE);
+	for (int i = 0; i < 4; i++)
+	{
+		m_rumble[i].target = desc.rumble[i];
+		m_rumble[i].id = DEVICE_NONE;
+		m_rumble[i].fOn = false;
+		m_rumble[i].dwAcquireSerial = 0;
+		m_rumble[i].pEffect = nullptr;
+	}
+	ResolveSlots();
+}
+
+GameInput::~GameInput()
+{
+	for (RumbleSlot &slot : m_rumble)
+		ReleaseEffect(slot);
+}
+
+void GameInput::Update()
+{
+	m_set.Update();
+	if (m_set.Generation() != m_dwResolvedGeneration)
+		ResolveSlots();
+	for (RumbleSlot &slot : m_rumble)
+	{
+		if (slot.id == DEVICE_NONE || slot.target.type == RumbleType::Direct || slot.target.type == RumbleType::None)
+			continue;
+		if (EnsureEffect(slot) && slot.fOn)
+			slot.pEffect->Start(1, 0);
+	}
+}
+
+const DEVICESTATE &GameInput::State(int iSlot) const
+{
+	static const DEVICESTATE s_pad = MakeNeutral(DeviceKind::Pad);
+	static const DEVICESTATE s_zero = MakeNeutral(DeviceKind::Keyboard);
+	if (iSlot < 0 || (size_t)iSlot >= m_vSlotKeys.size())
+		return s_pad;
+	if (m_vSlotDevice[iSlot] != DEVICE_NONE)
+		return m_set.State(m_vSlotDevice[iSlot]);
+	return m_vSlotKeys[iSlot].kind == DeviceKind::Pad ? s_pad : s_zero;
+}
+
+bool GameInput::IsSlotConnected(int iSlot) const
+{
+	return iSlot >= 0 && (size_t)iSlot < m_vSlotDevice.size() && m_vSlotDevice[iSlot] != DEVICE_NONE && m_set.IsActive(m_vSlotDevice[iSlot]);
+}
+
+void GameInput::SetMouseExclusive(bool fExclusive)
+{
+	m_fMouseExclusive = fExclusive;
+	ApplyMouseCoop();
+}
+
+bool GameInput::IsMouseExclusive() const { return m_fMouseExclusive; }
+
+void GameInput::ApplyMouseCoop()
+{
+	std::map<DEVICEID, DWORD> wanted;
+	for (size_t i = 0; i < m_vSlotDevice.size(); i++)
+	{
+		DEVICEID id = m_vSlotDevice[i];
+		if (id == DEVICE_NONE)
+			continue;
+		DWORD coop;
+		if (id == DEVICE_SYSMOUSE)
+			coop = DISCL_FOREGROUND | (m_fMouseExclusive ? DISCL_EXCLUSIVE : DISCL_NONEXCLUSIVE);
+		else if (m_vSlotKeys[i].kind == DeviceKind::Keyboard && m_hMainWindow)
+			coop = DISCL_FOREGROUND | DISCL_NONEXCLUSIVE;
+		else
+			coop = DISCL_BACKGROUND | DISCL_NONEXCLUSIVE;
+		wanted[id] = MergeCoop(wanted[id], coop);
+	}
+	for (const RumbleSlot &slot : m_rumble)
+		if (slot.id != DEVICE_NONE)
+			wanted[slot.id] = MergeCoop(wanted[slot.id], DISCL_BACKGROUND | DISCL_EXCLUSIVE);
+	for (const auto &[id, coop] : wanted)
+		m_set.SetWanted(id, coop);
+}
+
+void GameInput::ResolveSlots()
+{
+	m_dwResolvedGeneration = m_set.Generation();
+	for (size_t i = 0; i < m_vSlotKeys.size(); i++)
+		if (m_vSlotDevice[i] == DEVICE_NONE)
+			m_vSlotDevice[i] = m_set.Resolve(m_vSlotKeys[i]);
+	for (RumbleSlot &slot : m_rumble)
+		if (slot.id == DEVICE_NONE)
+			slot.id = m_set.FindByGuid(slot.target.guid);
+	ApplyMouseCoop();
+}
+
+void GameInput::Rumble(int iControl, bool fOn)
+{
+	if (iControl < 0 || iControl >= 4)
+		return;
+	RumbleSlot &slot = m_rumble[iControl];
+	slot.fOn = fOn;
+	if (slot.target.type == RumbleType::Direct)
+	{
+		DWORD dwOn = fOn ? 1 : 0;
+		AdaptoidEscape(iControl, ADAPTOID_CMD_RUMBLE, &dwOn, sizeof(dwOn), nullptr, 0);
+		return;
+	}
+	EnsureEffect(slot);
+	if (!slot.pEffect)
+		return;
+	if (fOn)
+		slot.pEffect->Start(1, 0);
 	else
-		UpdateDeviceUsage();
+		slot.pEffect->Stop();
 }
 
-static void PollDeviceHotplug()
+bool GameInput::EnsureEffect(RumbleSlot &slot)
 {
-	if( !g_bHotplugPending )
-		return;
-
-	if( (LONG)( GetTickCount() - g_dwHotplugDeadline ) < 0 )
-		return;
-
-	g_bHotplugPending = false;
-	RescanInputDevices();
+	if (slot.id == DEVICE_NONE)
+		return false;
+	LPDIRECTINPUTDEVICE8 pDev = m_set.AcquiredHandle(slot.id);
+	if (!pDev)
+	{
+		slot.dwAcquireSerial = 0;
+		return false;
+	}
+	DWORD serial = m_set.AcquireSerial(slot.id);
+	if (slot.pEffect && slot.dwAcquireSerial == serial)
+		return false;
+	ReleaseEffect(slot);
+	slot.pEffect = CreateRumbleEffect(pDev, slot.target.type, slot.target.lStrength);
+	slot.dwAcquireSerial = serial;
+	return slot.pEffect != nullptr;
 }
 
-bool IsAdaptoidCommandSupported( LPDIRECTINPUTDEVICE8 lpDirectInputDevice, DWORD cmd )
+void GameInput::ReleaseEffect(RumbleSlot &slot) { DestroyEffect(slot.pEffect); }
+
+bool GameInput::IsAdaptoid(int iControl) const
 {
-    DIEFFESCAPE esc;
-    DWORD inbuf, outbuf;
-    HRESULT hr;
-
-	esc.dwSize = sizeof(esc);
-	esc.dwCommand = ADAPT_TEST;   // command to determine if a command is supported
-	esc.lpvInBuffer = &inbuf;
-	esc.cbInBuffer = 4;
-	esc.lpvOutBuffer = &outbuf;   
-	esc.cbOutBuffer = 4;
-	inbuf = cmd;                  // command that we are asking is supported
-	outbuf = 0;                   
-
-	hr = lpDirectInputDevice->Escape(&esc);
-
-    return( SUCCEEDED(hr) && esc.cbOutBuffer == 4 && outbuf == 0xB0CAB0CA );
+	return iControl >= 0 && iControl < 4 && m_rumble[iControl].target.type == RumbleType::Direct;
 }
 
-#ifdef _DEBUG
-// Direct Adaptoid debugging stuff.
-void _debugAd( LPCSTR szMessage, HRESULT res )
+BYTE GameInput::AdaptoidStatus(int iControl)
 {
-	LPCSTR suc = (SUCCEEDED(res)) ? "OK" : "FAILED";
-
-	DebugWriteA( "%s: %s (RC:%08X)\n", szMessage, suc, res );
-}
-#endif // #ifdef _DEBUG
-
-HRESULT DirectRumbleCommand( LPDIRECTINPUTDEVICE8 lpDirectInputDevice, DWORD cmd )
-{
-    DIEFFESCAPE esc;
-
-    esc.dwSize = sizeof(esc);
-    esc.dwCommand = ADAPT_RUMBLE;   // send rumble command
-    esc.lpvInBuffer = &cmd;  // 1=go, 0=stop
-    esc.cbInBuffer = 4;
-    esc.lpvOutBuffer = NULL;   
-    esc.cbOutBuffer = 0;
-
-	HRESULT hr = lpDirectInputDevice->Escape(&esc);
-
-#ifdef _DEBUG
-	_debugAd( "Direct Adaptoid RumbleCommand", hr );
-#endif // #ifdef _DEBUG
-
-    return hr;
-}
-
-HRESULT InitializeAdaptoid( LPDIRECTINPUTDEVICE8 lpDirectInputDevice, LPBYTE status )
-{
-    DIEFFESCAPE esc;
-
-    esc.dwSize = sizeof(esc);
-    esc.dwCommand = ADAPT_INIT;   // Initialize Pak
-    esc.lpvInBuffer = NULL;
-    esc.cbInBuffer = 0;
-    esc.lpvOutBuffer = status;   
-    esc.cbOutBuffer = 1;
-
-	HRESULT hr = lpDirectInputDevice->Escape(&esc);
-
-#ifdef _DEBUG
-	_debugAd( "Direct Adaptoid InitPak", hr );
-#endif // #ifdef _DEBUG
-
-    return hr;
-}
-
-HRESULT ReadAdaptoidPak( LPDIRECTINPUTDEVICE8 lpDirectInputDevice, DWORD addr, LPBYTE data )
-{
-    DIEFFESCAPE esc;
-
-    esc.dwSize = sizeof(esc);
-    esc.dwCommand = ADAPT_READPAK;   // Read 32 bytes from pak
-    esc.lpvInBuffer = &addr;
-    esc.cbInBuffer = 4;
-    esc.lpvOutBuffer = data;   
-    esc.cbOutBuffer = 32;
-
-	HRESULT hr = lpDirectInputDevice->Escape(&esc);
-
-#ifdef _DEBUG
-	LPCSTR suc = (SUCCEEDED(hr)) ? "OK" : "FAILED";
-
-	DebugWriteA( "Direct Adaptoid ReadPak(Addr:%04X): %s (RC:%08X)\n", addr, suc, hr );
-#endif // #ifdef _DEBUG
-
-    return hr;
-}
-
-HRESULT WriteAdaptoidPak( LPDIRECTINPUTDEVICE8 lpDirectInputDevice, DWORD addr, LPBYTE data )
-{
-    DIEFFESCAPE esc;
-    struct
-    {
-        DWORD addr;
-        BYTE data[32];
-    } buf;
-
-    buf.addr = addr;
-    CopyMemory( buf.data, data, 32 );
-
-    esc.dwSize = sizeof(esc);
-    esc.dwCommand = ADAPT_WRITEPAK;   // Write 32 bytes to pak
-    esc.lpvInBuffer = &buf;
-    esc.cbInBuffer = 36;
-    esc.lpvOutBuffer = NULL;   
-    esc.cbOutBuffer = 0;
-	
-	HRESULT hr = lpDirectInputDevice->Escape(&esc);
-
-#ifdef _DEBUG
-	LPCSTR suc = (SUCCEEDED(hr)) ? "OK" : "FAILED";
-
-	DebugWriteA( "Direct Adaptoid WritePak(Addr:%04X): %s (RC:%08X)\n", addr, suc, hr );
-#endif // #ifdef _DEBUG
-
-    return hr;
-}
-
-BYTE GetAdaptoidStatus( LPDIRECTINPUTDEVICE8 lpDirectInputDevice )
-{
-	HRESULT hr;
 	BYTE bStatus = 0;
-	hr = InitializeAdaptoid( lpDirectInputDevice, &bStatus );
-
-	int iRetrys = 10;
-	while( FAILED( hr ) && iRetrys > 0 )
-	{
-		Sleep( 5 );
-		hr = AcquireDevice( lpDirectInputDevice );
-		hr = InitializeAdaptoid( lpDirectInputDevice, &bStatus );
-		iRetrys--;
-	}
-
-	return (SUCCEEDED(hr)) ? bStatus : RD_NOPLUGIN | RD_NOTINITIALIZED;
+	if (!IsAdaptoid(iControl) || FAILED(AdaptoidEscape(iControl, ADAPTOID_CMD_STATUS, nullptr, 0, &bStatus, sizeof(bStatus))))
+		return BYTE(AdaptoidPakStatus::NoPlugin | AdaptoidPakStatus::NotInitialized);
+	return bStatus;
 }
 
-// Fill the handle for g_sysMouse properly
-void InitMouse()
+bool GameInput::AdaptoidReadPak(int iControl, DWORD dwAddress, BYTE abData[32])
 {
-	if (GetInputDevice( g_strEmuInfo.hMainWindow, g_sysMouse.didHandle, GUID_SysMouse, DI8DEVTYPE_MOUSE, nullptr, DIB_KEYBOARD ))
+	return IsAdaptoid(iControl) && SUCCEEDED(AdaptoidEscape(iControl, ADAPTOID_CMD_READ_PAK, &dwAddress, sizeof(dwAddress), abData, 32));
+}
+
+bool GameInput::AdaptoidWritePak(int iControl, DWORD dwAddress, const BYTE abData[32])
+{
+	if (!IsAdaptoid(iControl))
+		return false;
+	BYTE buf[4 + 32];
+	memcpy(buf, &dwAddress, 4);
+	memcpy(buf + 4, abData, 32);
+	return SUCCEEDED(AdaptoidEscape(iControl, ADAPTOID_CMD_WRITE_PAK, buf, sizeof(buf), nullptr, 0));
+}
+
+HRESULT GameInput::AdaptoidEscape(int iControl, DWORD dwCommand, LPVOID pIn, DWORD cbIn, LPVOID pOut, DWORD cbOut)
+{
+	RumbleSlot &slot = m_rumble[iControl];
+	LPDIRECTINPUTDEVICE8 pDev = slot.id != DEVICE_NONE ? m_set.AcquiredHandle(slot.id) : nullptr;
+	if (!pDev)
+		return E_FAIL;
+	DIEFFESCAPE esc;
+	memset(&esc, 0, sizeof(esc));
+	esc.dwSize = sizeof(esc);
+	esc.dwCommand = dwCommand;
+	esc.lpvInBuffer = pIn;
+	esc.cbInBuffer = cbIn;
+	esc.lpvOutBuffer = pOut;
+	esc.cbOutBuffer = cbOut;
+	return pDev->Escape(&esc);
+}
+
+ConfigInput::ConfigInput(HINSTANCE hInst, HWND hDlg)
+	: m_set(hInst, hDlg, true, true),
+	  m_testId(DEVICE_NONE), m_testType(RumbleType::None), m_lTestStrength(0),
+	  m_dwTestAcquireSerial(0), m_pTestEffect(nullptr)
+{
+}
+
+ConfigInput::~ConfigInput() { ReleaseTestEffect(); }
+
+void ConfigInput::Update()
+{
+	m_set.Update();
+	if (m_pTestEffect && (!m_set.AcquiredHandle(m_testId) || m_set.AcquireSerial(m_testId) != m_dwTestAcquireSerial))
+		ReleaseTestEffect();
+}
+
+std::string ConfigInput::ObjectName(DEVICEID id, DWORD dwOffset) const
+{
+	if (std::string_view name = m_set.ObjectName(id, dwOffset); !name.empty())
+		return std::string(name);
+
+	char buf[64];
+	static const char *const axes[] = {"X Axis", "Y Axis", "Z Axis", "X Rotation", "Y Rotation", "Z Rotation"};
+	DeviceKind kind = m_set.Info(id).kind;
+	if (kind == DeviceKind::Keyboard)
+		snprintf(buf, sizeof(buf), "Key 0x%02X", (unsigned)dwOffset);
+	else if (kind == DeviceKind::Mouse)
 	{
-		g_sysMouse.guidInstance = GUID_SysMouse;
-		g_sysMouse.dwDevType = DI8DEVTYPE_MOUSE;
-#ifndef DOWS
-		_tcsncpy_s(g_sysMouse.szProductName, STRING_GUID_SYSMOUSE, ARRAYSIZE(g_sysMouse.szProductName));
-#else
-		strncpy(g_sysMouse.szProductName, STRING_GUID_SYSMOUSE, ARRAYSIZE(g_sysMouse.szProductName));
-#endif
+		if (dwOffset < offsetof(DIMOUSESTATE2, rgbButtons))
+			snprintf(buf, sizeof(buf), "%s", dwOffset == 0 ? "X Axis" : dwOffset == 4 ? "Y Axis"
+																					  : "Wheel");
+		else
+			snprintf(buf, sizeof(buf), "Button %u", (unsigned)(dwOffset - offsetof(DIMOUSESTATE2, rgbButtons) + 1));
 	}
+	else if (dwOffset < offsetof(DIJOYSTATE, rglSlider))
+		snprintf(buf, sizeof(buf), "%s", axes[dwOffset / 4]);
+	else if (dwOffset < offsetof(DIJOYSTATE, rgdwPOV))
+		snprintf(buf, sizeof(buf), "Slider %u", (unsigned)((dwOffset - offsetof(DIJOYSTATE, rglSlider)) / 4 + 1));
+	else if (dwOffset < offsetof(DIJOYSTATE, rgbButtons))
+		snprintf(buf, sizeof(buf), "POV %u", (unsigned)((dwOffset - offsetof(DIJOYSTATE, rgdwPOV)) / 4 + 1));
 	else
-		g_sysMouse.didHandle = NULL;
+		snprintf(buf, sizeof(buf), "Button %u", (unsigned)(dwOffset - offsetof(DIJOYSTATE, rgbButtons) + 1));
+	return buf;
 }
 
-// treat btnButton as a b_Value, and return whether it is pressed or not
-bool IsBtnPressed(LPCONTROLLER pcController, BUTTON btnButton)
+RumbleTestResult ConfigInput::TestRumble(DEVICEID id, RumbleType rumbleType, long lStrength)
 {
-	if( !btnButton.parentDevice )
-		return false;
+	ReleaseTestEffect();
+	if (id < 0 || id >= m_set.Count() || !m_set.IsConnected(id))
+		return RumbleTestResult::Unsupported;
+	if (rumbleType == RumbleType::Direct || (m_set.Info(id).effType & rumbleType) == RumbleType::None)
+		return RumbleTestResult::Unsupported;
 
-	long l_Value;
-	LPLONG plRawState = (LPLONG)&btnButton.parentDevice->stateAs.joyState;
-
-	long AbsThreshold;
-	if (pcController) {
-		AbsThreshold = (MAXAXISVALUE * pcController->bPadThreshold / 100);
-	}
-	else {
-		AbsThreshold = (RANGERELATIVE * 90 / 100);
-	}
-
-	switch ( btnButton.bBtnType )
+	m_set.SetWanted(id, DISCL_BACKGROUND | DISCL_EXCLUSIVE);
+	HRESULT hr = m_set.AcquireNow(id);
+	LPDIRECTINPUTDEVICE8 pDev = m_set.AcquiredHandle(id);
+	if (FAILED(hr) || !pDev)
 	{
-	case DT_JOYBUTTON:
-		return ( btnButton.parentDevice->stateAs.joyState.rgbButtons[btnButton.bOffset] & 0x80 ) != 0;
-
-	case DT_JOYSLIDER:
-	case DT_JOYAXE:
-		l_Value = plRawState[btnButton.bOffset] - ZEROVALUE;
-
-		if ( btnButton.bAxisID )
-			return ( l_Value <= -AbsThreshold );
-		else
-			return ( l_Value >= AbsThreshold );
-
-	case DT_JOYPOV:
-		return GetJoyPadPOV( (PDWORD)&plRawState[btnButton.bOffset] , btnButton.bAxisID );
-
-	case DT_KEYBUTTON:
-		return ( btnButton.parentDevice->stateAs.rgbButtons[btnButton.bOffset] & 0x80 ) != 0;
-
-	case DT_MOUSEBUTTON:
-		return ( btnButton.parentDevice->stateAs.mouseState.rgbButtons[btnButton.bOffset] & 0x80 ) != 0;
-
-	case DT_MOUSEAXE:
-		l_Value = MOUSEMOVE; // a.k.a. lvalue is button threshold
-
-		if( btnButton.bAxisID )
-			return ( ((LPLONG)(&btnButton.parentDevice->stateAs.mouseState))[btnButton.bOffset] < -l_Value );
-		else
-			return ( ((LPLONG)(&btnButton.parentDevice->stateAs.mouseState))[btnButton.bOffset] > l_Value );
-		break;
-
-	case DT_UNASSIGNED:
-	default:
-		return false;
+		m_set.SetWanted(id, 0);
+		return RumbleTestResult::Busy;
 	}
+	m_testId = id; // from here ReleaseTestEffect() restores the cooperative level
+	m_pTestEffect = CreateRumbleEffect(pDev, rumbleType, lStrength);
+	if (!m_pTestEffect)
+	{
+		ReleaseTestEffect();
+		return RumbleTestResult::Unsupported;
+	}
+	m_testType = rumbleType;
+	m_lTestStrength = lStrength;
+	m_dwTestAcquireSerial = m_set.AcquireSerial(id);
+	m_pTestEffect->Start(1, 0);
+	return RumbleTestResult::Played;
+}
+
+void ConfigInput::ReleaseTestEffect()
+{
+	DestroyEffect(m_pTestEffect);
+	if (m_testId != DEVICE_NONE)
+		m_set.SetWanted(m_testId, 0);
+	m_testId = DEVICE_NONE;
 }

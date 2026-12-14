@@ -28,6 +28,7 @@
 #include <stdio.h>
 #include "NRagePluginV2.h"
 #include "DirectInput.h"
+#include "ControllerInput.h"
 #include "Interface.h"
 #include "FileAccess.h"
 #include "PakIO.h"
@@ -220,8 +221,6 @@ bool InitControllerPak( const int iControl )
 //			rPak->bRumbleTyp = g_pcControllers[iControl].bRumbleTyp;
 //			rPak->bRumbleStrength = g_pcControllers[iControl].bRumbleStrength;
 //			rPak->fVisualRumble = g_pcControllers[iControl].fVisualRumble;
-			if( !g_pcControllers[iControl].xiController.bConnected )	//used to make sure only xinput cotroller rumbles --tecnicors
-				CreateEffectHandle( iControl, g_pcControllers[iControl].bRumbleTyp, g_pcControllers[iControl].bRumbleStrength );
 			bReturn = true;
 		}
 		break;
@@ -274,7 +273,7 @@ bool InitControllerPak( const int iControl )
 		break;*/
 	
 	case PAK_ADAPTOID:
-		if( !g_pcControllers[iControl].fIsAdaptoid )
+		if( !g_pGameInput || !g_pGameInput->IsAdaptoid( iControl ))
 			g_pcControllers[iControl].PakType = PAK_NONE;
 		else
 		{
@@ -352,8 +351,6 @@ BYTE ReadControllerPak( const int iControl, LPBYTE Command )
 			
 			if( g_pcControllers[iControl].xiController.bConnected && g_pcControllers[iControl].fXInput )	// xinput controller rumble --tecnicors
 				VibrateXInputController( g_pcControllers[iControl].xiController.nControl, 0, 0);
-			else if (g_apFFDevice[iControl])
-				g_apFFDevice[iControl]->Acquire();
 		}
 		else
 			ZeroMemory( Data, 32 );
@@ -437,7 +434,7 @@ BYTE ReadControllerPak( const int iControl, LPBYTE Command )
 		break;*/
 	
 	case PAK_ADAPTOID:
-		if( ReadAdaptoidPak( iControl, dwAddress, Data ) == DI_OK )
+		if( g_pGameInput && g_pGameInput->AdaptoidReadPak( iControl, dwAddress, Data ) )
 		{
 			Data[32] = DataCRC( Data, 32 );
 			bReturn = RD_OK;
@@ -518,40 +515,8 @@ BYTE WriteControllerPak( const int iControl, LPBYTE Command )
 
 			if( g_pcControllers[iControl].fVisualRumble )
 				FlashWindow( g_strEmuInfo.hMainWindow, ( *Data != 0 ) ? TRUE : FALSE );
-			if( g_pcControllers[iControl].bRumbleTyp == RUMBLE_DIRECT )
-			{  // Adaptoid Direct Rumble
-				if( g_pcControllers[iControl].fIsAdaptoid )
-					DirectRumbleCommand( iControl, *Data );
-			}
-			else
-			{  // FF-FeedBack Rumble
-				if( g_apdiEffect[iControl] )
-				{
-					g_apFFDevice[iControl]->Acquire();
-					if( *Data )
-					{
-						// g_apdiEffect[iControl]->Start( 1, DIES_SOLO );
-						HRESULT hr; 
-						hr = g_apdiEffect[iControl]->Start( 1, DIES_NODOWNLOAD );
-						if( hr != DI_OK )// just download if needed( seems to work smoother)
-						{
-							hr = g_apdiEffect[iControl]->Start( 1, 0 );
-							if (hr != DI_OK)
-							{
-								DebugWriteA("Rumble: Can't rumble %d: %lX\n", iControl, hr);
-							}
-							else
-								DebugWriteA("Rumble: DIES_NODOWNLOAD failed, regular OK on control %d\n", iControl);
-						}
-						else
-							DebugWriteA("Rumble: DIES_NODOWNLOAD OK on control %d\n", iControl);
-					}
-					else
-					{
-						g_apdiEffect[iControl]->Stop();
-					}
-				}
-			}
+			if( g_pGameInput )
+				g_pGameInput->Rumble( iControl, *Data != 0 );
 		}
 		else if (dwAddress >= 0x8000 && dwAddress < 0x9000)
 		{
@@ -652,15 +617,16 @@ end_rumble:		// added so after xinput controller rumbles, gets here --tecnicors
 	case PAK_ADAPTOID:
 		if(( dwAddress == PAK_IO_RUMBLE ) && ((ADAPTOIDPAK*)g_pcControllers[iControl].pPakData)->fRumblePak )
 		{
-			if( DirectRumbleCommand( iControl, *Data ) == DI_OK )
+			if( g_pGameInput && g_pGameInput->IsAdaptoid( iControl ))
 			{
+				g_pGameInput->Rumble( iControl, *Data != 0 );
 				Data[32] = DataCRC( Data, 32 );
 				bReturn = RD_OK;
 			}
 		}
 		else
 		{
-			if( WriteAdaptoidPak( iControl, dwAddress, Data ) == DI_OK )
+			if( g_pGameInput && g_pGameInput->AdaptoidWritePak( iControl, dwAddress, Data ) )
 			{
 				Data[32] = DataCRC( Data, 32 );
 				if( dwAddress == 0x8000 )
@@ -748,8 +714,8 @@ void CloseControllerPak( const int iControl )
 		}
 		break;
 	case PAK_RUMBLE:
-		ReleaseEffect( g_apdiEffect[iControl] );
-		g_apdiEffect[iControl] = NULL;
+		if( g_pGameInput )
+			g_pGameInput->Rumble( iControl, false );
 		break;
 	case PAK_TRANSFER:
 		{

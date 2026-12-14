@@ -30,6 +30,7 @@
 #include "FileAccess.h"
 #include "PakIO.h"
 #include "DirectInput.h"
+#include "ControllerInput.h"
 #include "International.h"
 #include "Luna.h"
 #include <stdint.h>
@@ -43,13 +44,8 @@ DWORD WINAPI MsgThreadFunction( LPVOID lpParam );
 DWORD WINAPI DelayedShortcut(LPVOID lpParam);
 
 // Global Variables //
-HMODULE g_hDirectInputDLL = NULL;	// Handle to DirectInput8 library
 HMODULE g_hResourceDLL = NULL;		// Handle to resource library; used by LoadString for internationalization
 HANDLE g_hHeap = NULL;				// Handle to our heap
-int g_nDevices = 0;					// number of devices in g_devList
-DEVICE g_devList[MAX_DEVICES];		// list of attached input devices, except SysMouse
-									// note: we never purge the list of devices during normal operation
-DEVICE g_sysMouse;					// we need to treat the sysmouse differently, as we may use "locking"; changed from g_apInputDevice[1] --rabid
 
 EMULATOR_INFO g_strEmuInfo;			// emulator info?  Stores stuff like our hWnd handle and whether the plugin is initialized yet
 TCHAR g_aszDefFolders[3][MAX_PATH];	// default folders: DIRECTORY_MEMPAK, DIRECTORY_GBROMS, DIRECTORY_GBSAVES
@@ -65,8 +61,6 @@ bool g_bConfiguring = false;		// Are we currently in a config menu?
 bool g_bExclusiveMouse = true;		// Do we have an exclusive mouse lock? defaults to true unless we have no bound mouse buttons/axes
 CONTROLLER g_pcControllers[4];		// Our four N64 controllers, connected or otherwise
 SHORTCUTS g_scShortcuts;
-LPDIRECTINPUTDEVICE8 g_apFFDevice[4] = { NULL, NULL, NULL, NULL };					// added by rabid
-LPDIRECTINPUTEFFECT  g_apdiEffect[4] = { NULL, NULL, NULL, NULL };					// array of handles for FF-Effects, one for each controller
 TCHAR g_pszThreadMessage[DEFAULT_BUFFER] = _T("");
 
 #ifdef DOWS
@@ -100,8 +94,6 @@ BOOL APIENTRY DllMain( HINSTANCE hModule, DWORD  ul_reason_for_call, LPVOID lpRe
 			return FALSE;
 		DebugWriteA("*** DLL Attach (" VERSIONNUMBER "-Debugbuild | built on " __DATE__ " at " __TIME__")\n");
 		ZeroMemory( &g_strEmuInfo, sizeof(g_strEmuInfo) );
-		ZeroMemory( g_devList, sizeof(g_devList) );
-		ZeroMemory( &g_sysMouse, sizeof(g_sysMouse) );
 		ZeroMemory( g_aszDefFolders, sizeof(g_aszDefFolders) );
 		ZeroMemory( g_aszLastBrowse, sizeof(g_aszLastBrowse) );
 		g_strEmuInfo.hinst = hModule;
@@ -128,6 +120,7 @@ BOOL APIENTRY DllMain( HINSTANCE hModule, DWORD  ul_reason_for_call, LPVOID lpRe
 		g_hResourceDLL = hModule;
 #endif // #ifndef _UNICODE
 		InitializeCriticalSection( &g_critical );
+		HotplugWatcher::ProcessAttach();
 		break;
 
 	case DLL_THREAD_ATTACH:
@@ -144,6 +137,7 @@ BOOL APIENTRY DllMain( HINSTANCE hModule, DWORD  ul_reason_for_call, LPVOID lpRe
 		DebugWriteA("*** DLL Detach\n");
 
 		CloseDebugFile(); // Moved here from CloseDll
+		HotplugWatcher::ProcessDetach();
 		DeleteCriticalSection( &g_critical );
 
 		// Moved here from CloseDll... Heap is created from DllMain,
@@ -228,26 +222,7 @@ EXPORT void CALL DllConfig ( HWND hParent )
 	if( !prepareHeap())
 		return;
 
-	if( !g_pDIHandle )
-	{
-		if( InitDirectInput( hParent ))
-		{
-			EnterCriticalSection ( &g_critical );
-			InitMouse();
-			g_pDIHandle->EnumDevices( DI8DEVCLASS_ALL, EnumMakeDeviceList, NULL, DIEDFL_ATTACHEDONLY );
-			LeaveCriticalSection ( &g_critical );
-			DebugWriteA("InitDirectInput run in DllConfig, g_nDevices=%d\n", g_nDevices);
-		}
-	}
-	else
-	{
-		// no ROM running means nothing polls for hotplug, so rescan here
-		EnterCriticalSection ( &g_critical );
-		RescanInputDevices();
-		LeaveCriticalSection ( &g_critical );
-	}
-
-	if( g_pDIHandle && !g_bConfiguring )
+	if( !g_bConfiguring )
 	{	
 		g_bConfiguring = true;
 		if( !bInitCC )
@@ -257,48 +232,40 @@ EXPORT void CALL DllConfig ( HWND hParent )
 			InitCommonControlsEx( &ccCtrls ); // needed for TrackBars & Tabs
 		}
 		
+		// The running game's devices (exclusive rumble, locked mouse) would get in the way of the config
+		// dialog's own handles, so the game input is dropped while configuring and rebuilt afterwards.
 		EnterCriticalSection( &g_critical );
-		if( g_sysMouse.didHandle ) { // unlock mouse while configuring
-			g_sysMouse.didHandle->SetCooperativeLevel( g_strEmuInfo.hMainWindow, DIB_DEVICE );
-			g_sysMouse.didHandle->Acquire();
-		}
+		const bool fHadGameInput = ( g_pGameInput != NULL );
+		delete g_pGameInput;
+		g_pGameInput = NULL;
+		g_pConfigInput = new ConfigInput( g_strEmuInfo.hinst, hParent );
 		LeaveCriticalSection( &g_critical );
 
 		int iOK = DialogBox( g_hResourceDLL, MAKEINTRESOURCE( IDD_MAINCFGDIALOG ), hParent, MainDlgProc );
 
-		// If we go into the dialog box, and the user navigates to the Rumble window, our FF device can get unacquired.
-		// So let's reinit them now if we're running, just to be safe --rabid
-		if( g_bRunning )
+		EnterCriticalSection( &g_critical );
+		delete g_pConfigInput;
+		g_pConfigInput = NULL;
+
+		if( fHadGameInput )
 		{
-			EnterCriticalSection( &g_critical );
-			// PrepareInputDevices resets g_bExclusiveMouse to false if no mouse keys are bound, and the only way to
-			// re-enable exclusive mouse is with a shortcut.
-			// This is undesirable behavior, but it beats the alternative (and we REALLY need to re-init FF devices here)
-			PrepareInputDevices();
-			if (iOK)
+			RebuildGameInput();
+			if( g_bRunning )
 			{
-				InitiatePaks( false );	// only re-init the mempaks and such if the user clicked Save or Use
-			}
-			
-			if( g_sysMouse.didHandle ) {
-				if ( g_bExclusiveMouse ) { // if we have exclusive mouse, we need to relock mouse after closing the config
-					g_sysMouse.didHandle->SetCooperativeLevel( g_strEmuInfo.hMainWindow, DIB_MOUSE );
-					g_sysMouse.didHandle->Acquire();
-					if (g_strEmuInfo.fDisplayShortPop)
-					{
-						LoadString( g_hResourceDLL, IDS_POP_MOUSELOCKED, g_pszThreadMessage, ARRAYSIZE(g_pszThreadMessage) );
-						// HWND hMessage = CreateWindowEx( WS_EX_NOPARENTNOTIFY | WS_EX_STATICEDGE | WS_EX_TOPMOST, _T("STATIC"), pszMessage, WS_CHILD | WS_VISIBLE, 10, 10, 200, 30, g_strEmuInfo.hMainWindow, NULL, g_strEmuInfo.hinst, NULL );
-						// SetTimer( hMessage, TIMER_MESSAGEWINDOW, 2000, MessageTimer );
-						CreateThread(NULL, 0, MsgThreadFunction, g_pszThreadMessage, 0, NULL);
-					}
+				if (iOK)
+				{
+					InitiatePaks( false );	// only re-init the mempaks and such if the user clicked Save or Use
 				}
-				else {
-					g_sysMouse.didHandle->SetCooperativeLevel( g_strEmuInfo.hMainWindow, DIB_KEYBOARD );
-					g_sysMouse.didHandle->Acquire();
+
+				// if we have exclusive mouse, the rebuilt game input has relocked the mouse after closing the config
+				if( g_bExclusiveMouse && g_strEmuInfo.fDisplayShortPop )
+				{
+					LoadString( g_hResourceDLL, IDS_POP_MOUSELOCKED, g_pszThreadMessage, ARRAYSIZE(g_pszThreadMessage) );
+					CreateThread(NULL, 0, MsgThreadFunction, g_pszThreadMessage, 0, NULL);
 				}
 			}
-			LeaveCriticalSection( &g_critical );
 		}
+		LeaveCriticalSection( &g_critical );
 
 		g_bConfiguring = false;
 	}
@@ -365,28 +332,7 @@ EXPORT void CALL InitiateControllers (CONTROL_INFO ControlInfo)
 
 	// The emulator expects us to tell what controllers are plugged in and what their paks are at this point.
 
-	if( !g_pDIHandle ) // if we don't have a directinput handle, we need to make one, attach it to the main window (so it will die if our emulator dies), and enumerate devices
-	{
-		if( InitDirectInput( g_strEmuInfo.hMainWindow ))
-		{
-			EnterCriticalSection ( &g_critical );
-			InitMouse();
-			g_pDIHandle->EnumDevices( DI8DEVCLASS_ALL, EnumMakeDeviceList, NULL, DIEDFL_ATTACHEDONLY );
-			LeaveCriticalSection ( &g_critical );
-			DebugWriteA("InitDirectInput run in InitiateControllers, g_nDevices=%d\n", g_nDevices);
-		}
-		else
-			return;
-	}
-
-	StartDeviceWatcher();
-
-	int iDevice;
-
 	EnterCriticalSection( &g_critical );
-
-	// ZeroMemory( g_apFFDevice, sizeof(g_apFFDevice) ); // NO, we'll reinit the existing reference if it's already loaded
-	// ZeroMemory( g_apdiEffect, sizeof(g_apdiEffect) ); // NO, we'll release it with CloseControllerPak
 
 	for( int i = 3; i >= 0; i-- )
 	{
@@ -426,17 +372,7 @@ EXPORT void CALL InitiateControllers (CONTROL_INFO ControlInfo)
 
 		if( g_pcControllers[i].fPlugged )
 		{
-			// Search for right Controller
-			iDevice = FindDeviceinList( g_pcControllers[i].guidFFDevice );
-			if( iDevice != -1 && g_devList[iDevice].bEffType )
-			{
-				DebugWriteA("rumble device set, ");
-			}
-			else // we couldn't find the device specified in the INI file, or it was already null
-			{
-				g_pcControllers[i].guidFFDevice = GUID_NULL;
-				DebugWriteA("no rumble device/effect type set, ");
-			}
+			DebugWriteA( IsEqualGUID( g_pcControllers[i].guidFFDevice, GUID_NULL ) ? "no rumble device set, " : "rumble device set, " );
 
 			if( g_pcControllers[i].nModifiers > 0)
 				SetModifier( &g_pcControllers[i] );
@@ -452,13 +388,7 @@ EXPORT void CALL InitiateControllers (CONTROL_INFO ControlInfo)
 		}
 	}
 
-	PrepareInputDevices();
-
-	if( g_bExclusiveMouse ) {
-		// g_sysMouse.didHandle->Unacquire();
-		// g_sysMouse.didHandle->SetCooperativeLevel( g_strEmuInfo.hMainWindow, DIB_MOUSE ); // PrepareInputDevices does this.
-		g_sysMouse.didHandle->Acquire();
-	}
+	RebuildGameInput();
 
 	InitiatePaks( true );
 
@@ -495,6 +425,8 @@ EXPORT void CALL RomOpen (void)
 	}
 	
 	EnterCriticalSection( &g_critical );
+	if( g_pGameInput )
+		g_pGameInput->SetMouseExclusive( g_bExclusiveMouse );
 	// re-init our paks and shortcuts
 	InitiatePaks( true );
 	// LoadShortcuts( &g_scShortcuts ); WHY are we loading shortcuts again?? Should already be loaded!
@@ -518,8 +450,12 @@ EXPORT void CALL RomClosed(void)
 	DebugWriteA("CALLED: RomClosed\n");
 	EnterCriticalSection( &g_critical );
 
-	if (g_sysMouse.didHandle)
-		g_sysMouse.didHandle->SetCooperativeLevel(g_strEmuInfo.hMainWindow, DIB_KEYBOARD); // unlock the mouse, just in case
+	if( g_pGameInput )
+	{
+		g_pGameInput->SetMouseExclusive( false );
+		for( i = 0; i < 4; ++i )
+			g_pGameInput->Rumble( i, false );
+	}
 
 	for( i = 0; i < ARRAYSIZE(g_pcControllers); ++i )
 	{
@@ -532,10 +468,6 @@ EXPORT void CALL RomClosed(void)
 		// DON'T free the modifiers!
 //		ZeroMemory( &g_pcControllers[i], sizeof(CONTROLLER) );
 	}
-
-	for( i = 0; i < ARRAYSIZE( g_apdiEffect ); ++i )
-		ReleaseEffect( g_apdiEffect[i] );
-	ZeroMemory( g_apdiEffect, sizeof(g_apdiEffect) );
 
 	g_bRunning = false;
 	LeaveCriticalSection( &g_critical );
@@ -565,7 +497,8 @@ EXPORT void CALL GetKeys(int Control, BUTTONS * Keys )
 		if( g_pcControllers[Control].fPlugged ) {
 			if (Control == g_iFirstController )
 			{
-				GetDeviceDatas();
+				if( g_pGameInput )
+					g_pGameInput->Update();
 				CheckShortcuts();
 			}
 			if( g_pcControllers[Control].xiController.bConnected && g_pcControllers[Control].fXInput )	// reads the xinput controller keys, if connected --tecnicors
@@ -648,7 +581,7 @@ EXPORT void CALL ReadController( int Control, BYTE * Command )
 		{
 			if( *(BYTE*)g_pcControllers[Control].pPakData == PAK_ADAPTOID )
 			{
-				Command[5] = GetAdaptoidStatus( Control );
+				Command[5] = g_pGameInput ? g_pGameInput->AdaptoidStatus( Control ) : BYTE( RD_NOPLUGIN | RD_NOTINITIALIZED );
 
 				if( Command[5] & RD_NOTINITIALIZED )
 					((ADAPTOIDPAK*)g_pcControllers[Control].pPakData)->fRumblePak = true;
@@ -670,7 +603,7 @@ EXPORT void CALL ReadController( int Control, BYTE * Command )
 				g_pcControllers[Control].fPakInitialized = 1;
 
 				if( *(BYTE*)g_pcControllers[Control].pPakData == PAK_ADAPTOID )
-					Command[5] = GetAdaptoidStatus( Control );
+					Command[5] = g_pGameInput ? g_pGameInput->AdaptoidStatus( Control ) : BYTE( RD_NOPLUGIN | RD_NOTINITIALIZED );
 				else
 				{
 					Command[5] = ( *(BYTE*)g_pcControllers[Control].pPakData ) ? RD_PLUGIN : RD_NOPLUGIN;
@@ -703,7 +636,8 @@ EXPORT void CALL ReadController( int Control, BYTE * Command )
 		{
 			if (Control == g_iFirstController )
 			{
-				GetDeviceDatas();
+				if( g_pGameInput )
+					g_pGameInput->Update();
 				CheckShortcuts();
 			}
 			if( g_pcControllers[Control].xiController.bConnected && g_pcControllers[Control].fXInput )	// reads xinput controller kesy, if connected --tecnicors
@@ -821,8 +755,10 @@ EXPORT void CALL CloseDLL (void)
 
 	// ZeroMemory( g_pcControllers, sizeof(g_pcControllers) ); // why zero the memory if we're just going to close down?
 
-	StopDeviceWatcher();
-	FreeDirectInput();
+	EnterCriticalSection( &g_critical );
+	delete g_pGameInput;
+	g_pGameInput = NULL;
+	LeaveCriticalSection( &g_critical );
 
 	return;
 }
@@ -950,46 +886,6 @@ void freeModifiers( CONTROLLER *pcController )
 	}
 }
 
-// After enumerating DirectInput devices into g_devList, find a device by product name and counter
-int FindDeviceinList( const TCHAR *pszProductName, const BYTE bProductCounter, bool fFindSimilar )
-{
-	if( !(*pszProductName) )
-		return -1;
-
-	int i = 0, iSimilar = -1, iExact = -1;
-	while(( i < ARRAYSIZE(g_devList) ) && ( iExact == -1 ))
-	{
-		if( !lstrcmp( g_devList[i].szProductName, pszProductName ))
-		{
-			if(( bProductCounter > 0 ) || ( iSimilar == -1 ))
-				iSimilar = i;
-			if( g_devList[i].bProductCounter == bProductCounter )
-				iExact = i;
-		}
-		i++;
-	}
-
-	if( fFindSimilar && ( iExact == -1 ))
-		iExact = iSimilar;
-
-	return iExact;
-}
-
-// After enumerating DirectInput devices into g_devList, find a device by GUID.  Finding similar devices is impossible.
-int FindDeviceinList( REFGUID rGUID )
-{
-	if (rGUID == GUID_NULL )
-		return -1;
-	int i = 0;
-	while( i < ARRAYSIZE(g_devList) )
-	{
-		if ( IsEqualGUID(g_devList[i].guidInstance, rGUID) )
-			return i;
-		i++;
-	}
-	return -1;
-}
-
 // Let's initialize all plugged in controllers' paks.
 // Input: false means run InitControlPak on each plugged controller.  Input true means just clear each pak's CRC error status?
 // When we call this from RomOpen, it's true, otherwise (in DllConfig) it's false.
@@ -1104,25 +1000,11 @@ void DoShortcut( int iControl, int iShortcut )
 	if (iControl == -1)
 	{
 		EnterCriticalSection( &g_critical );
-		if( g_sysMouse.didHandle )
+		if( g_pGameInput )
 		{
-			g_sysMouse.didHandle->Unacquire();
-			if( g_bExclusiveMouse )
-			{
-				g_sysMouse.didHandle->Unacquire();
-				g_sysMouse.didHandle->SetCooperativeLevel( g_strEmuInfo.hMainWindow, DIB_KEYBOARD );
-				g_sysMouse.didHandle->Acquire();
-				LoadString( g_hResourceDLL, IDS_POP_MOUSEUNLOCKED, pszMessage, ARRAYSIZE(pszMessage) );
-			}
-			else
-			{
-				g_sysMouse.didHandle->Unacquire();
-				g_sysMouse.didHandle->SetCooperativeLevel( g_strEmuInfo.hMainWindow, DIB_MOUSE );
-				g_sysMouse.didHandle->Acquire();
-				LoadString( g_hResourceDLL, IDS_POP_MOUSELOCKED, pszMessage, ARRAYSIZE(pszMessage) );
-			}
-			g_sysMouse.didHandle->Acquire();
 			g_bExclusiveMouse = !g_bExclusiveMouse;
+			g_pGameInput->SetMouseExclusive( g_bExclusiveMouse );
+			LoadString( g_hResourceDLL, g_bExclusiveMouse ? IDS_POP_MOUSELOCKED : IDS_POP_MOUSEUNLOCKED, pszMessage, ARRAYSIZE(pszMessage) );
 		}
 		LeaveCriticalSection( &g_critical );
 	}
@@ -1165,16 +1047,6 @@ void DoShortcut( int iControl, int iShortcut )
 				EnterCriticalSection( &g_critical );
 				g_pcControllers[iControl].PakType = PAK_RUMBLE;
 				g_pcControllers[iControl].fPakInitialized = 0;
-
-				if( g_pcControllers[iControl].fRawData )
-					if (CreateEffectHandle( iControl, g_pcControllers[iControl].bRumbleTyp, g_pcControllers[iControl].bRumbleStrength ) )
-					{
-						DebugWriteA("CreateEffectHandle for shortcut switch: OK\n");
-					}
-					else
-					{
-						DebugWriteA("Couldn't CreateEffectHandle for shortcut switch.\n");
-					}
 
 				LoadString( g_hResourceDLL, IDS_P_RUMBLEPAK, pszMessage, ARRAYSIZE(pszMessage) );
 				LeaveCriticalSection( &g_critical );

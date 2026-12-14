@@ -34,8 +34,6 @@
 
 #define TIMER_MESSAGEWINDOW	123
 
-	// maximum number of devices other than SysMouse
-#define MAX_DEVICES		32
 	// maximum number of modifiers
 #define MAX_MODIFIERS	256
 
@@ -75,36 +73,13 @@ typedef struct _EMULATOR_INFO
 //	BYTE * HEADER;			// This is the rom header (first 40h bytes of the rom)
 } EMULATOR_INFO, *LPEMULATOR_INFO;
 
-typedef struct _DEVICE
-{
-	LPDIRECTINPUTDEVICE8 didHandle;
-	TCHAR szProductName[MAX_PATH];
-	BYTE bProductCounter;
-	GUID guidInstance;
-	DWORD dwDevType;				// can be DI8DEVTYPE_KEYBOARD, DI8DEVTYPE_MOUSE, etc
-	BYTE bEffType;					// What rumble effects does this device support? 
-	union INPUTSTATE {				// the last polled data from this device
-		DIJOYSTATE joyState;
-		DIMOUSESTATE2 mouseState;
-		BYTE rgbButtons[256];		// keyboard state
-	} stateAs;
-
-	bool fAcquired;
-	bool fSettling;
-	bool fAcquireThrottled;
-	DWORD dwSettleTime;
-	DWORD dwNextAcquire;
-
-	bool fInUse;
-} DEVICE, *LPDEVICE;
-
 typedef struct _BUTTON
 {
 	bool fPrevPressed;		// Was this button pressed last time we checked? (not to be saved in config)
 	BYTE bOffset;			// Offset in the DirectInput data structure
 	BYTE bAxisID;			// Tells which range of the Axe/POV is important (see AI_AXE_P, AI_POV_UP, etc)
 	BYTE bBtnType;				// Type of device/button: Keyboard key, Joystick axis, Joystick button, Mouse axis, etc
-	LPDEVICE parentDevice;	// pointer to the DEVICE this assignment came from
+	int iBinding;			// the device this assignment came from: 0 = none, otherwise 1 + index of its DEVICEKEY (see ControllerInput.h)
 } BUTTON, *LPBUTTON;
 
 // Modifiers are a feature built into NRage.  Emulator turbo buttons, macros, stuff like that.
@@ -146,7 +121,6 @@ typedef struct _CONTROLLER		// AN N64 CONTROLLER
 	unsigned fPlugged;			// is the controller "plugged" (i.e. does the emulator see a controller on this port?)
 	unsigned fXInput;			// is the controller an xInput device?
 	unsigned fRawData;			// are we using RAW mode for this controller?
-	unsigned fIsAdaptoid;		// is it an adaptoid?
 
 	unsigned fKeyboard;			// does it use a keyboard?
 	unsigned fMouse;			// does it use a mouse?
@@ -381,18 +355,12 @@ typedef struct _MSHORTCUT {
 	
 
 extern HANDLE g_hHeap;
-extern HMODULE g_hDirectInputDLL;
 extern HMODULE g_hResourceDLL;
 extern EMULATOR_INFO g_strEmuInfo;
 extern TCHAR g_aszDefFolders[3][MAX_PATH];
 extern TCHAR g_aszLastBrowse[6][MAX_PATH];
-extern int g_nDevices;
-extern DEVICE g_devList[MAX_DEVICES];
-extern DEVICE g_sysMouse;
 extern CONTROLLER g_pcControllers[4];
 extern SHORTCUTS g_scShortcuts;
-extern LPDIRECTINPUTDEVICE8 g_apFFDevice[4];
-extern LPDIRECTINPUTEFFECT g_apdiEffect[4];
 extern CRITICAL_SECTION g_critical;
 
 extern bool g_bRunning;
@@ -401,29 +369,7 @@ extern bool g_bExclusiveMouse;
 
 extern int g_iFirstController;
 
-#define PB_BUTTON		0
-#define PB_MODIFIER		1
-#define PB_SHORTCUT		2
-#define PB_MOUSELOCK	3
-
-// A config assignment whose device wasn't connected when the config was read
-typedef struct _PENDINGBIND
-{
-	GUID guidInstance;
-	TCHAR szProductName[MAX_PATH];
-	BYTE bProductCounter;
-	BYTE bKind;
-	BYTE bController;
-	short iIndex;
-
-	BYTE bOffset;
-	BYTE bAxisID;
-	BYTE bBtnType;
-} PENDINGBIND, *LPPENDINGBIND;
-
 int WarningMessage( UINT uTextID, UINT uType );
-int FindDeviceinList( const TCHAR *pszProductName, BYTE bProductCounter, bool fFindSimilar );
-int FindDeviceinList( REFGUID rGUID );
 void freePakData( CONTROLLER *pcController );
 void freeModifiers( CONTROLLER *pcController );
 void CheckShortcuts();

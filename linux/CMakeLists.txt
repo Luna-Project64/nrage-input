@@ -66,6 +66,7 @@ add_custom_target(nrage_res ALL DEPENDS ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/NRage_
 
 set(NRAGE_SOURCES
     ${SRC_DIR}/Debug.cpp
+    ${SRC_DIR}/ControllerInput.cpp
     ${SRC_DIR}/DirectInput.cpp
     ${SRC_DIR}/FileAccess.cpp
     ${SRC_DIR}/GBCart.cpp

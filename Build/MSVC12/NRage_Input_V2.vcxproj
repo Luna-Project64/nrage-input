@@ -128,6 +128,7 @@
     <ResourceCompile Include="..\..\NRagePluginV2.rc" />
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="..\..\ControllerInput.cpp" />
     <ClCompile Include="..\..\Debug.cpp" />
     <ClCompile Include="..\..\DirectInput.cpp" />
     <ClCompile Include="..\..\FileAccess.cpp" />
@@ -143,6 +144,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\..\commonIncludes.h" />
+    <ClInclude Include="..\..\ControllerInput.h" />
     <ClInclude Include="..\..\ControllerSpecs\Controller #1.0.h" />
     <ClInclude Include="..\..\ControllerSpecs\Controller #1.1.h" />
     <ClInclude Include="..\..\Debug.h" />

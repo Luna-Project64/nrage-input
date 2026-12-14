@@ -1,166 +1,340 @@
-/*	
-	N-Rage`s Dinput8 Plugin
-    (C) 2002, 2006  Norbert Wladyka
-
-	Author`s Email: norbert.wladyka@chello.at
-	Website: http://go.to/nrage
-
-
-    This program is free software; you can redistribute it and/or modify
-    it under the terms of the GNU General Public License as published by
-    the free Software Foundation; either version 2 of the License, or
-    (at your option) any later version.
-
-    This program is distributed in the hope that it will be useful,
-    but WITHOUT ANY WARRANTY; without even the implied warranty of
-    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-    GNU General Public License for more details.
-
-    You should have received a copy of the GNU General Public License
-    along with this program; if not, write to the free Software
-    Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
-*/
-
-#ifndef _DIRECTINPUT_H_
-#define _DIRECTINPUT_H_
+#pragma once
 
 #include <dinput.h>
+#include <cfgmgr32.h>
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+#include <string>
+#include <string_view>
+#include <vector>
 
-extern LPDIRECTINPUT8 g_pDIHandle;
+// ---------------------------------------------------------------------------
+// Contract
+//
+// * No DirectInput error ever reaches a caller. Unplugging, losing acquisition,
+//   reacquire throttling, settling after reconnect, hotplug debouncing and
+//   enumeration are all handled inside Update(). Callers see either the last
+//   good data or neutral data.
+//
+// * One instance per thread, never shared:
+//     GameInput   - emulator thread; opens only the devices its bindings
+//                   resolve to (allowlist), fixed at construction. To apply a
+//                   new config, destroy it and construct a new one.
+//     ConfigInput - config-dialog thread; opens every device; lives as long as
+//                   the dialog.
+//   Each instance has its own IDirectInput8, its own device list and its own
+//   enumeration worker. DEVICEIDs never cross instances: bindings cross threads
+//   as DEVICEKEYs (what the INI stores), so a rebuild resolves them exactly as
+//   an emulator restart would.
+//
+// * The only state shared between threads is HotplugWatcher (process-wide):
+//   an atomic sequence number plus the time of the last event.
+//
+// * Within an instance, DEVICEID is an index into a device list that only grows,
+//   in first-seen order. Product counters and FindByName's "similar" rule
+//   depend on list position, so entries are never removed or reordered.
+//   The system mouse stays outside the list (DEVICE_SYSMOUSE), as g_sysMouse
+//   is today.
+// ---------------------------------------------------------------------------
 
+// Important note is that DInputDeviceSet only grows. In case of emulator loop,
+// it is absolutely not a trouble because set of controllers in allowlisted.
+// For config, we are just hoping that no one will plug 100000 controllers...
 
-bool InitDirectInput( HWND hWnd );
-void FreeDirectInput ();
-bool PrepareInputDevices();
-void InitMouse();
-void GetDeviceDatas();
-bool GetNControllerInput ( const int indexController, LPDWORD pdwData );
-void NeutralizeDeviceState( DEVICE &device );
+typedef int DEVICEID;
+constexpr DEVICEID DEVICE_NONE = -1;
+constexpr DEVICEID DEVICE_SYSMOUSE = -2;
 
-#define DEVICE_SETTLE_MS		250
-#define REACQUIRE_INTERVAL_MS	250
-#define ACQUIRE_MAX_RETRIES		8
-#define HOTPLUG_DEBOUNCE_MS		400
+constexpr LONG MINAXISVALUE = -32767;
+constexpr LONG MAXAXISVALUE = 32767;
 
-void UpdateDeviceUsage();
-
-void StartDeviceWatcher();
-void StopDeviceWatcher();
-void RescanInputDevices();
-
-BOOL CALLBACK EnumMakeDeviceList( LPCDIDEVICEINSTANCE lpddi, LPVOID pvRef );
-
-bool IsBtnPressed(LPCONTROLLER pcController, BUTTON btnButton);
-bool GetInputDevice( HWND hWnd, LPDIRECTINPUTDEVICE8 &lpDirectInputDevice, GUID gGuid, DWORD dwDevType, LPCDIDEVICEINSTANCE lpddi /*nullable if unavailable*/, DWORD dwCooperativeLevel);
-void ReleaseDevice( LPDIRECTINPUTDEVICE8 &lpDirectInputDevice );
-bool CreateEffectHandle( HWND hWnd, LPDIRECTINPUTDEVICE8 lpDirectInputDevice, LPDIRECTINPUTEFFECT &pDIEffect, BYTE bRumbleTyp, long lStrength );
-void ReleaseEffect( LPDIRECTINPUTEFFECT &lpDirectEffect );
-
-
-BYTE GetAdaptoidStatus( LPDIRECTINPUTDEVICE8 lpDirectInputDevice );
-bool IsAdaptoidCommandSupported( LPDIRECTINPUTDEVICE8 lpDirectInputDevice, DWORD cmd );
-HRESULT DirectRumbleCommand( LPDIRECTINPUTDEVICE8 lpDirectInputDevice, DWORD cmd );
-HRESULT InitializeAdaptoid( LPDIRECTINPUTDEVICE8 lpDirectInputDevice, LPBYTE status );
-HRESULT ReadAdaptoidPak( LPDIRECTINPUTDEVICE8 lpDirectInputDevice, DWORD addr, LPBYTE data );
-HRESULT WriteAdaptoidPak( LPDIRECTINPUTDEVICE8 lpDirectInputDevice, DWORD addr, LPBYTE data );
-
-
-#define MINAXISVALUE	-32768
-#define MAXAXISVALUE	32767
-#define ZEROVALUE		0
-#define RANGERELATIVE	(MAXAXISVALUE - ZEROVALUE + 1)
-		// plus or minus this many 1/100 degrees counts as GetJoyPadPOV being pressed
-#define POVANGLETHRESH	5675
-
-#define MOUSEMOVE			5
-		// by default, scale the mouse input by this much
-#define MOUSESCALEVALUE		10
-		// percent to decay mouse buffer every frame.
-		// Tweak this from 0-100 to control how much the mouse drifts; values closer to 100 drift more,
-		// while values closer to 0 are very stiff (deadpan) and don't turn well
-#define MOUSEBUFFERDECAY	80
-
-#define N64DIVIDER		258
-
-
-#define DID_KEYBOARD	0
-#define DID_MOUSE		1
-#define DID_GAMEPAD		2
-
-#define DIB_KEYBOARD	DISCL_NONEXCLUSIVE | DISCL_FOREGROUND
-#define DIB_MOUSE		DISCL_EXCLUSIVE | DISCL_FOREGROUND
-#define DIB_FF			DISCL_EXCLUSIVE | DISCL_BACKGROUND
-#define DIB_DEVICE		DISCL_NONEXCLUSIVE | DISCL_BACKGROUND
-
-#define DIB_CONFIG	DISCL_NONEXCLUSIVE | DISCL_BACKGROUND
-
-#define RUMBLE_NONE			0x00
-#define RUMBLE_CONSTANT		0x01
-#define RUMBLE_RAMP			0x02
-#define RUMBLE_CONDITION	0x04
-#define RUMBLE_PERIODIC		0x08
-#define RUMBLE_CUSTOM		0x10
-
-#define RUMBLE_DIRECT		0x80
-
-#define RUMBLE_EFF1			RUMBLE_CONSTANT
-#define RUMBLE_EFF2			RUMBLE_RAMP
-#define RUMBLE_EFF3			RUMBLE_DIRECT
-
-		// Reported Name of the Adaptoid
-#define STRING_ADAPTOID			"Adaptoid"
-#define STRING_GUID_SYSKEYBOARD	_T("Keyboard")
-#define STRING_GUID_SYSMOUSE	_T("SysMouse")
-
-	// Query API - pass in command #, returns 0xB0CAB0CA if supported
-#define ADAPT_TEST			0x7834BB00
-	// Send command to rumble pack (DWORD 0=stop, 1=go)
-#define ADAPT_RUMBLE		0x7834BB08
-	// Initialize pak (returns pak status bit flags)
-#define ADAPT_INIT			0x7834BB0C
-	// Read from pak  (reads 32 bytes of data)
-#define ADAPT_READPAK		0x7834BB0D
-	// Write to pak   (writes 32 bytes of data)
-#define ADAPT_WRITEPAK		0x7834BB0E
-	// Send command directly to controller - synchronous
-#define ADAPT_DIRECTCOMMAND	0x7834BB28
-
-// The following inline functions are all overloads for existing functions
-inline bool CreateEffectHandle( int iDevice, BYTE bRumbleTyp, long lStrength )
+enum class RumbleType : BYTE
 {
-	return CreateEffectHandle( g_strEmuInfo.hMainWindow, g_apFFDevice[iDevice], g_apdiEffect[iDevice], bRumbleTyp, lStrength );
-}
+	None = 0,
+	Constant = 1,
+	Periodic = 2,
+	Direct = 4,	  // Adaptoid, through IDirectInputDevice8::Escape
+};
 
-// this used to exist, but it was only used once and makes things more confusing. Removed. --rabid
-//inline void ReleaseEffect( int iEffect )
-//{
-//	ReleaseEffect( g_apdiEffect[iEffect] );
-//}
+constexpr RumbleType operator|(RumbleType a, RumbleType b) { return RumbleType(BYTE(a) | BYTE(b)); }
+constexpr RumbleType operator&(RumbleType a, RumbleType b) { return RumbleType(BYTE(a) & BYTE(b)); }
+inline RumbleType &operator|=(RumbleType &a, RumbleType b) { return a = a | b; }
 
-inline BYTE GetAdaptoidStatus( int iDevice )
+enum class AdaptoidPakStatus : BYTE
 {
-	return GetAdaptoidStatus( g_apFFDevice[iDevice] );
-}
-inline HRESULT WriteAdaptoidPak( int iDevice, DWORD addr, LPBYTE data )
-{
-	return WriteAdaptoidPak( g_apFFDevice[iDevice], addr, data );
-}
-inline HRESULT ReadAdaptoidPak( int iDevice, DWORD addr, LPBYTE data )
-{
-	return ReadAdaptoidPak( g_apFFDevice[iDevice], addr, data );
-}
-inline HRESULT InitializeAdaptoid( int iDevice, LPBYTE status )
-{
-	return InitializeAdaptoid( g_apFFDevice[iDevice], status );
-}
-inline HRESULT DirectRumbleCommand( int iDevice, DWORD cmd )
-{
-	return DirectRumbleCommand( g_apFFDevice[iDevice], cmd );
-}
-inline bool IsAdaptoidCommandSupported( int iDevice, DWORD cmd )
-{
-	return IsAdaptoidCommandSupported( g_apFFDevice[iDevice], cmd );
-}
+	NotInitialized = 0x01,
+	NoPlugin = 0x02,
+};
 
+constexpr AdaptoidPakStatus operator|(AdaptoidPakStatus a, AdaptoidPakStatus b) { return AdaptoidPakStatus(BYTE(a) | BYTE(b)); }
 
-#endif // #ifndef _DIRECTINPUT_H_
+union DEVICESTATE
+{
+	DIJOYSTATE joy;
+	DIMOUSESTATE2 mouse;
+	BYTE keys[256];
+};
+
+enum class DeviceKind : BYTE
+{
+	Pad = 0,
+	Keyboard = 1,
+	Mouse = 2,
+};
+
+struct DEVICEINFO
+{
+	GUID guidInstance;
+	std::string productName;
+	BYTE bProductCounter; // 0 = name is unique; otherwise 1, 2, 3... in first-seen order
+	DeviceKind kind;
+	RumbleType effType;
+	bool fAdaptoid;
+};
+
+struct DEVICEKEY
+{
+	GUID guid;
+	std::string productName;
+	BYTE bProductCounter;
+	DeviceKind kind;
+};
+
+struct RUMBLETARGET
+{
+	GUID guid;		 // GUID_NULL = no rumble device (matched by GUID only, as InitiateControllers does today)
+	RumbleType type;
+	long lStrength;
+};
+
+struct GAMEINPUTDESC
+{
+	HWND hMainWindow;
+	std::vector<DEVICEKEY> slotKeys; // slot i == slotKeys[i]; callers pass one key per distinct device
+	RUMBLETARGET rumble[4];
+	bool fMouseExclusive;
+};
+
+enum class RumbleTestResult
+{
+	Played,
+	Busy,		 // another handle (the running game) holds the device exclusively; show a warning
+	Unsupported,
+};
+
+class HotplugWatcher
+{
+public:
+	static void ProcessAttach();
+	static void ProcessDetach();
+
+	static void AddRef();
+	static void Release();
+
+	static DWORD Sequence();
+	static DWORD LastEventTick();
+
+private:
+	static DWORD CALLBACK OnNotify(HCMNOTIFICATION hNotify, PVOID pContext, CM_NOTIFY_ACTION action, PCM_NOTIFY_EVENT_DATA pData, DWORD cbData);
+
+	static CRITICAL_SECTION s_csRef;
+	static LONG s_nRef;
+	static HCMNOTIFICATION s_hNotify;
+	static std::atomic<DWORD> s_dwSeq;
+	static std::atomic<DWORD> s_dwLastEventTick;
+};
+
+class DInputDeviceSet
+{
+public:
+	DInputDeviceSet(HINSTANCE hInst, HWND hWnd, bool fOpenAll, bool fCollectObjectNames);
+	~DInputDeviceSet();
+	DInputDeviceSet(const DInputDeviceSet &) = delete;
+	DInputDeviceSet &operator=(const DInputDeviceSet &) = delete;
+
+	void Update();
+	DWORD Generation() const { return m_dwGeneration; }
+
+	int Count() const { return (int)m_devices.size(); }
+	const DEVICEINFO &Info(DEVICEID id) const { return DeviceAt(id).info; }
+	bool IsConnected(DEVICEID id) const { return DeviceAt(id).phase != Phase::Disconnected; }
+	bool IsActive(DEVICEID id) const { return DeviceAt(id).phase == Phase::Active; }
+	const DEVICESTATE &State(DEVICEID id) const { return DeviceAt(id).state; }
+	DWORD AcquireSerial(DEVICEID id) const { return DeviceAt(id).dwAcquireSerial; }
+	std::string_view ObjectName(DEVICEID id, DWORD dwOffset) const;
+
+	DEVICEID FindByGuid(REFGUID guid) const;
+	DEVICEID FindByName(std::string_view productName, BYTE bProductCounter, bool fFindSimilar) const;
+	DEVICEID Resolve(const DEVICEKEY &key) const;
+	DEVICEKEY KeyFor(DEVICEID id, DeviceKind kind) const;
+
+	void SetWanted(DEVICEID id, DWORD dwCoopLevel);
+
+	HRESULT AcquireNow(DEVICEID id);
+
+	LPDIRECTINPUTDEVICE8 AcquiredHandle(DEVICEID id);
+
+private:
+	enum class Phase
+	{
+		Disconnected,
+		Closed,
+		Reacquiring,
+		Settling,
+		Active,
+	};
+
+	struct Device
+	{
+		DEVICEINFO info;
+		std::vector<std::string> vObjectNames;
+
+		LPDIRECTINPUTDEVICE8 pHandle;
+		DWORD dwWantedCoop;
+		DWORD dwCoopLevel;
+
+		Phase phase;
+		DWORD dwPhaseDeadline;
+		DWORD dwAcquireSerial;
+
+		DEVICESTATE state;
+	};
+
+	LPDIRECTINPUT8 m_pDI;
+	HINSTANCE m_hInst;
+	HWND m_hWnd;
+
+	bool m_fOpenAll;
+	bool m_fCollectObjectNames;
+
+	std::vector<Device> m_devices; // !!!! only grows; DEVICEID == index
+	Device m_sysMouse;
+	DWORD m_dwGeneration;
+
+	DWORD m_dwHotplugSeqSeen;
+
+	std::thread m_enumThread;
+	std::mutex m_enumMutex;
+	std::condition_variable m_enumCv;
+	bool enumStop_;
+	bool m_fRescanRequested;
+	bool m_fEnumResultReady;
+	std::vector<DIDEVICEINSTANCE> m_vEnumResult;
+
+	static const DEVICESTATE s_neutralJoy;
+	static const DEVICESTATE s_neutralZero;
+
+	Device &DeviceAt(DEVICEID id);
+	const Device &DeviceAt(DEVICEID id) const;
+	bool IsGamePad(const Device &dev) const;
+
+	void EnumerateSync();
+	void EnumThreadMain();
+	void RequestRescan();
+	bool CollectEnumerateAsync();
+	void MergeEnumeration(const std::vector<DIDEVICEINSTANCE> &vFound);
+	DEVICEID AddDevice(const DIDEVICEINSTANCE &ddi);
+	void FillObjectNames(Device &dev);
+
+	bool WantsOpen(const Device &dev) const;
+	bool OpenDevice(Device &dev);
+	void CloseDevice(Device &dev);
+	bool TryAcquire(Device &dev, bool fForce = false, HRESULT *phr = nullptr);
+	void ReadDevice(Device &dev);
+	void SetPhase(Device &dev, Phase phase);
+	void Neutralize(Device &dev) const;
+};
+
+class GameInput
+{
+public:
+	GameInput(HINSTANCE hInst, const GAMEINPUTDESC &desc);
+	~GameInput();
+	GameInput(const GameInput &) = delete;
+	GameInput &operator=(const GameInput &) = delete;
+
+	void Update();
+
+	const DEVICESTATE &State(int iSlot) const;
+	bool IsSlotConnected(int iSlot) const;
+
+	void SetMouseExclusive(bool fExclusive);
+	bool IsMouseExclusive() const;
+
+	void Rumble(int iControl, bool fOn);
+
+	bool IsAdaptoid(int iControl) const;
+	BYTE AdaptoidStatus(int iControl);
+	bool AdaptoidReadPak(int iControl, DWORD dwAddress, BYTE abData[32]);
+	bool AdaptoidWritePak(int iControl, DWORD dwAddress, const BYTE abData[32]);
+
+private:
+	struct RumbleSlot
+	{
+		RUMBLETARGET target;
+		DEVICEID id;
+		bool fOn;
+		DWORD dwAcquireSerial;
+		LPDIRECTINPUTEFFECT pEffect;
+	};
+
+	DInputDeviceSet m_set;
+	HWND m_hMainWindow;
+
+	std::vector<DEVICEKEY> m_vSlotKeys;
+	std::vector<DEVICEID> m_vSlotDevice;
+	DWORD m_dwResolvedGeneration;
+
+	RumbleSlot m_rumble[4];
+
+	bool m_fMouseExclusive;
+
+	void ResolveSlots();
+	void ApplyMouseCoop();
+	bool EnsureEffect(RumbleSlot &slot);
+	void ReleaseEffect(RumbleSlot &slot);
+	HRESULT AdaptoidEscape(int iControl, DWORD dwCommand, LPVOID pIn, DWORD cbIn, LPVOID pOut, DWORD cbOut);
+};
+
+class ConfigInput
+{
+public:
+	ConfigInput(HINSTANCE hInst, HWND hDlg);
+	~ConfigInput();
+	ConfigInput(const ConfigInput &) = delete;
+	ConfigInput &operator=(const ConfigInput &) = delete;
+
+	void Update();
+	DWORD Generation() const { return m_set.Generation(); }
+
+	int Count() const { return m_set.Count(); }
+	const DEVICEINFO &Info(DEVICEID id) const { return m_set.Info(id); }
+	bool IsConnected(DEVICEID id) const { return m_set.IsConnected(id); }
+	bool IsActive(DEVICEID id) const { return m_set.IsActive(id); }
+	DEVICEID FindByGuid(REFGUID guid) const { return m_set.FindByGuid(guid); }
+	DEVICEID FindByName(std::string_view productName, BYTE bProductCounter, bool fFindSimilar) const
+	{
+		return m_set.FindByName(productName, bProductCounter, fFindSimilar);
+	}
+	DEVICEID Resolve(const DEVICEKEY &key) const { return m_set.Resolve(key); }
+	DEVICEKEY KeyFor(DEVICEID id, DeviceKind kind) const { return m_set.KeyFor(id, kind); }
+
+	const DEVICESTATE &State(DEVICEID id) const { return m_set.State(id); }
+
+	std::string ObjectName(DEVICEID id, DWORD dwOffset) const;
+
+	RumbleTestResult TestRumble(DEVICEID id, RumbleType rumbleType, long lStrength);
+
+private:
+	DInputDeviceSet m_set;
+
+	DEVICEID m_testId;
+	RumbleType m_testType;
+	long m_lTestStrength;
+	DWORD m_dwTestAcquireSerial;
+	LPDIRECTINPUTEFFECT m_pTestEffect;
+
+	void ReleaseTestEffect();
+};

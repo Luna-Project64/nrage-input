@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include "NRagePluginV2.h"
 #include "DirectInput.h"
+#include "ControllerInput.h"
 #include "XInputController.h"
 #include "FileAccess.h"
 #include "PakIO.h"
@@ -61,8 +62,6 @@ void UpdateControllerStructures();
 
 // global Variables //
 INTERFACEVALUES *g_ivConfig = NULL;					// this structure holds all GUI-Data; it points to a valid struct only if the config window is open
-LPDIRECTINPUTDEVICE8 g_pConfigDevice = NULL;		// one device handle for current FF device; between messages so it needs to be persistent
-LPDIRECTINPUTEFFECT  g_pConfigEffect = NULL;		// FF-effect handle
 HWND g_hMainDialog = NULL;							// handle of base-dialog
 
 // Main dialog control handler
@@ -280,9 +279,6 @@ INT_PTR CALLBACK MainDlgProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
 			hTabControl = NULL;
 		}
 		EnterCriticalSection(&g_critical);
-		ReleaseEffect( g_pConfigEffect );
-		ReleaseDevice( g_pConfigDevice );
-
 		for( i = 0; i < 4; ++i )
 		{
 			freePakData( &g_ivConfig->Controllers[i] );
@@ -2518,11 +2514,11 @@ INT_PTR CALLBACK MemPakProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam 
 
 INT_PTR CALLBACK RumblePakProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam )
 {
-	static BOOL bNewRumbleTyp = true;
 	IFDEVICE *pifDevice = &g_ivConfig->FFDevices[g_ivConfig->ChosenTab];
 	CONTROLLER *pcController = &g_ivConfig->Controllers[g_ivConfig->ChosenTab];
 	TCHAR szBuffer[DEFAULT_BUFFER], szTemp[DEFAULT_BUFFER];
 	HWND hDlgItem;
+	DEVICEID dev;
 	long i = 0,j;
 
 	switch(uMsg)
@@ -2556,8 +2552,8 @@ INT_PTR CALLBACK RumblePakProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 				}
 				else
 				{
-					pifDevice->bProductCounter = g_devList[j].bProductCounter;
-					lstrcpyn( pifDevice->szProductName, g_devList[j].szProductName, sizeof(pifDevice->szProductName) / sizeof(TCHAR) );
+					pifDevice->bProductCounter = g_pConfigInput->Info( (DEVICEID)j ).bProductCounter;
+					lstrcpyn( pifDevice->szProductName, g_pConfigInput->Info( (DEVICEID)j ).productName.c_str(), sizeof(pifDevice->szProductName) / sizeof(TCHAR) );
 				}
 				LeaveCriticalSection(&g_critical);
 
@@ -2579,7 +2575,6 @@ INT_PTR CALLBACK RumblePakProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 				( IsDlgButtonChecked( hDlg, LOWORD(wParam) ) == BST_CHECKED ))
 			{
 				pcController->bRumbleTyp = (BYTE)i;
-				bNewRumbleTyp = true;
 			}
 			return TRUE;
 
@@ -2588,51 +2583,40 @@ INT_PTR CALLBACK RumblePakProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 			return TRUE;
 
 		case IDC_RUMBLETEST:
-			if ( !g_pConfigEffect || bNewRumbleTyp )
 			{
-				EnterCriticalSection(&g_critical);
-				ReleaseEffect( g_pConfigEffect );
-				if ( !CreateEffectHandle(g_hMainDialog, g_pConfigDevice, g_pConfigEffect, pcController->bRumbleTyp, pcController->bRumbleStrength) )
+				DEVICEID id = *pifDevice->szProductName ? g_pConfigInput->FindByName( pifDevice->szProductName, pifDevice->bProductCounter, true ) : DEVICE_NONE;
+				switch( g_pConfigInput->TestRumble( id, ToRumbleType( pcController->bRumbleTyp ), pcController->bRumbleStrength * 100 ))
 				{
-					DebugWriteA("Interface: CreateEffectHandle failed\n");
-				}
-				bNewRumbleTyp = false;
-				LeaveCriticalSection(&g_critical);
-			}
-			g_pConfigDevice->Acquire();
-			{
-				HRESULT hRslt = g_pConfigEffect->Start(1, 0);
-				if (hRslt != DI_OK )
-				{
-					switch (hRslt)
-					{
-					case (HRESULT) DIERR_INCOMPLETEEFFECT:
-						DebugWriteA("Test Rumble: DIError: incomplete effect.\n");
-						break;
-					case DIERR_INVALIDPARAM:
-						DebugWriteA("Test Rumble: DIError: invalid param.\n");
-						break;
-					case (HRESULT) DIERR_NOTEXCLUSIVEACQUIRED:
-						DebugWriteA("Test Rumble: DIError: not exclusive acquired.\n");
-						break;
-					case DIERR_NOTINITIALIZED:
-						DebugWriteA("Test Rumble: DIError: not initialized.\n");
-						break;
-					case DIERR_UNSUPPORTED:
-						DebugWriteA("Test Rumble: DIError: unsupported.\n");
-						break;
-					default:
-						DebugWriteA("Test Rumble: DIError: undocumented: %lX\n", hRslt);
-					}
-				}
-				else
+				case RumbleTestResult::Played:
 					DebugWriteA("Test Rumble: OK\n");
+					SetTimer( hDlg, TIMER_RUMBLETEST, INTERVAL_RUMBLETEST, NULL );
+					break;
+				case RumbleTestResult::Busy:
+					DebugWriteA("Test Rumble: device is held by another handle\n");
+					MessageBox( hDlg, _T("The device is in use by another program, it can't be rumbled."), _T(STRING_PLUGINNAME), MB_OK | MB_ICONWARNING );
+					break;
+				default:
+					DebugWriteA("Test Rumble: effect not supported\n");
+				}
 			}
 			return TRUE;
 
 		default:
 			return FALSE;
 		}
+
+	case WM_TIMER:
+		if( wParam == TIMER_RUMBLETEST )
+		{
+			KillTimer( hDlg, TIMER_RUMBLETEST );
+			g_pConfigInput->TestRumble( DEVICE_NONE, RumbleType::None, 0 );
+			return TRUE;
+		}
+		return FALSE;
+
+	case WM_DESTROY:
+		KillTimer( hDlg, TIMER_RUMBLETEST );
+		return FALSE;
 
 	case WM_HSCROLL: // TrackBars
 	case WM_VSCROLL:
@@ -2644,7 +2628,6 @@ INT_PTR CALLBACK RumblePakProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 			LoadString( g_hResourceDLL, IDS_D_RUMBLESTR, szTemp, DEFAULT_BUFFER );
  			wsprintf( szBuffer, szTemp, pcController->bRumbleStrength );
 			SendMessage( GetDlgItem( hDlg, IDT_RUMBLESTRENGTH ), WM_SETTEXT , 0, (LPARAM)szBuffer );
-			bNewRumbleTyp = true;
 			return TRUE;
 		default:
 			return FALSE;
@@ -2657,24 +2640,25 @@ INT_PTR CALLBACK RumblePakProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 		LoadString( g_hResourceDLL, IDS_P_R_NODEVICE, szBuffer, DEFAULT_BUFFER );
 		j = SendMessage( hDlgItem, CB_ADDSTRING, 0, (LPARAM)szBuffer );
 		SendMessage( hDlgItem, CB_SETITEMDATA, j, -1 );
-		for( i = 0;  i < g_nDevices; i++ )
+		for( i = 0;  i < g_pConfigInput->Count(); i++ )
 		{
+			const DEVICEINFO &devInfo = g_pConfigInput->Info( (DEVICEID)i );
 			bool bMatch = false;
 			// if device is not already set as a FF device in some other tab
 			for( int m = 0; m < 4; m++)
 			{
 				if( g_ivConfig->ChosenTab != m)
-					if (g_devList[i].bProductCounter == g_ivConfig->FFDevices[m].bProductCounter && !lstrcmp( g_devList[i].szProductName, g_ivConfig->FFDevices[m].szProductName ) )
+					if (devInfo.bProductCounter == g_ivConfig->FFDevices[m].bProductCounter && devInfo.productName == g_ivConfig->FFDevices[m].szProductName )
 						bMatch = true;
 			}
 
 
-			if (!bMatch && g_devList[i].bEffType != 0 )
+			if (!bMatch && devInfo.effType != RumbleType::None )
 			{
-				if( g_devList[i].bProductCounter == 0 )
-					lstrcpyn( szBuffer, g_devList[i].szProductName, ARRAYSIZE(szBuffer) );
+				if( devInfo.bProductCounter == 0 )
+					lstrcpyn( szBuffer, devInfo.productName.c_str(), ARRAYSIZE(szBuffer) );
 				else
-					wsprintf( szBuffer, _T("%s %i"), g_devList[i].szProductName, g_devList[i].bProductCounter );
+					wsprintf( szBuffer, _T("%s %i"), devInfo.productName.c_str(), devInfo.bProductCounter );
 
 				j = SendMessage( hDlgItem, CB_ADDSTRING, 0, (LPARAM)szBuffer );
 				SendMessage( hDlgItem, CB_SETITEMDATA, j, i );
@@ -2682,12 +2666,10 @@ INT_PTR CALLBACK RumblePakProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 		}
 		// DropDownlist End
 
-		EnterCriticalSection(&g_critical);
-		j = FindDeviceinList( pifDevice->szProductName, pifDevice->bProductCounter, true );
+		g_pConfigInput->TestRumble( DEVICE_NONE, RumbleType::None, 0 );
+		dev = *pifDevice->szProductName ? g_pConfigInput->FindByName( pifDevice->szProductName, pifDevice->bProductCounter, true ) : DEVICE_NONE;
 		hDlgItem = GetDlgItem( hDlg, IDC_CTRDEVICE );
-		ReleaseEffect( g_pConfigEffect );
-		ReleaseDevice( g_pConfigDevice );
-		if( j == -1 || !g_devList[j].bEffType)
+		if( dev == DEVICE_NONE || g_pConfigInput->Info( dev ).effType == RumbleType::None )
 		{
 			SendMessage( hDlgItem, CB_SETCURSEL, 0, 0 ); // set "None"
 			EnableWindow( GetDlgItem( hDlg, IDC_RUMBLE1 ), FALSE );
@@ -2699,66 +2681,29 @@ INT_PTR CALLBACK RumblePakProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 		}
 		else
 		{
-			if (! GetInputDevice( g_hMainDialog, g_pConfigDevice, g_devList[j].guidInstance, g_devList[j].dwDevType, nullptr, DIB_FF ) )
-			{
-				g_pConfigDevice = NULL;
-				DebugWriteA("Could not GetInputDevice in user update, RumblePakProc.\n");
-			}
-			else
-			{
-				DebugWriteA("GetInputDevice in RumblePakProc: OK\n");
-			}
+			const DEVICEINFO &info = g_pConfigInput->Info( dev );
 
 			// DropDownList
-			if( g_devList[j].bProductCounter == 0 )
-				i = SendMessage( hDlgItem, CB_FINDSTRINGEXACT, (WPARAM)(-1), (LPARAM)g_devList[j].szProductName );
+			if( info.bProductCounter == 0 )
+				i = SendMessage( hDlgItem, CB_FINDSTRINGEXACT, (WPARAM)(-1), (LPARAM)info.productName.c_str() );
 			else
 			{
-				wsprintf( szBuffer, _T("%s %i"), g_devList[j].szProductName, g_devList[j].bProductCounter );
+				wsprintf( szBuffer, _T("%s %i"), info.productName.c_str(), info.bProductCounter );
 				i = SendMessage( hDlgItem, CB_FINDSTRINGEXACT, (WPARAM)(-1), (LPARAM)szBuffer ); // search index of Device-String
 			}
 
 			SendMessage( hDlgItem, CB_SETCURSEL, i, 0 ); // select the right string
 
-			if( g_devList[j].bEffType & RUMBLE_EFF1 )
-				EnableWindow( GetDlgItem( hDlg, IDC_RUMBLE1 ), TRUE );
-			else
-				EnableWindow( GetDlgItem( hDlg, IDC_RUMBLE1 ), FALSE );
-			if( g_devList[j].bEffType & RUMBLE_EFF2 )
-				EnableWindow( GetDlgItem( hDlg, IDC_RUMBLE2 ), TRUE );
-			else
-				EnableWindow( GetDlgItem( hDlg, IDC_RUMBLE2 ), FALSE );
-			if( g_devList[j].bEffType & RUMBLE_EFF3 )
-				EnableWindow( GetDlgItem( hDlg, IDC_RUMBLE3 ), TRUE );
-			else
-				EnableWindow( GetDlgItem( hDlg, IDC_RUMBLE3 ), FALSE );
+			EnableWindow( GetDlgItem( hDlg, IDC_RUMBLE1 ), ( info.effType & RumbleType::Constant ) != RumbleType::None );
+			EnableWindow( GetDlgItem( hDlg, IDC_RUMBLE2 ), ( info.effType & RumbleType::Periodic ) != RumbleType::None );
+			EnableWindow( GetDlgItem( hDlg, IDC_RUMBLE3 ), ( info.effType & RumbleType::Direct ) != RumbleType::None );
 
-			if(	( g_devList[j].bEffType & RUMBLE_EFF1 ) ||
-				( g_devList[j].bEffType & RUMBLE_EFF2 ))
-			{
-				EnableWindow( GetDlgItem( hDlg, IDC_RUMBLESTRENGTH ), TRUE );
-				EnableWindow( GetDlgItem( hDlg, IDT_RUMBLESTRENGTH ), TRUE );
-			}
-			else
-			{
-				EnableWindow( GetDlgItem( hDlg, IDC_RUMBLESTRENGTH ), FALSE );
-				EnableWindow( GetDlgItem( hDlg, IDT_RUMBLESTRENGTH ), FALSE );
-			}
+			const BOOL fStrength = ( info.effType & ( RumbleType::Constant | RumbleType::Periodic )) != RumbleType::None;
+			EnableWindow( GetDlgItem( hDlg, IDC_RUMBLESTRENGTH ), fStrength );
+			EnableWindow( GetDlgItem( hDlg, IDT_RUMBLESTRENGTH ), fStrength );
 
-			if( g_devList[j].bEffType != RUMBLE_NONE )
-			{
-				// if (!CreateEffectHandle(g_hMainDialog, g_pConfigDevice, g_pConfigEffect, pcController->bRumbleTyp, pcController->bRumbleStrength) )
-				// {
-				//	DebugWriteA("Interface: CreateEffectHandle failed\n");
-				// }
-				bNewRumbleTyp = true;
-				EnableWindow( GetDlgItem( hDlg, IDC_RUMBLETEST ), TRUE );
-			}
-			else
-				EnableWindow( GetDlgItem( hDlg, IDC_RUMBLETEST ), FALSE );
-
+			EnableWindow( GetDlgItem( hDlg, IDC_RUMBLETEST ), TRUE );
 		}
-		LeaveCriticalSection(&g_critical);
 
 		if( pcController->bRumbleTyp == RUMBLE_EFF1 )
 			CheckDlgButton( hDlg, IDC_RUMBLE1, BST_CHECKED );
@@ -3568,8 +3513,7 @@ bool GetButtonText( const BUTTON &btnButton, LPTSTR Buffer )
 	TCHAR Btn[6];
 	LPTSTR Text[] = {a, b, NULL };
 	bool bReturn = true;
-	DIDEVICEOBJECTINSTANCE didoi;
-	didoi.dwSize = sizeof(DIDEVICEOBJECTINSTANCE);
+	TCHAR szKey[MAX_PATH];
 
 	switch ( btnButton.bBtnType )
 	{
@@ -3599,11 +3543,17 @@ bool GetButtonText( const BUTTON &btnButton, LPTSTR Buffer )
 	case DT_KEYBUTTON:
 		LoadString( g_hResourceDLL, iDevice[2], Text[0], 16 );
 		//TODO: this is great! can we do this for all of them?
-		if (btnButton.parentDevice && btnButton.parentDevice->didHandle
-			&& btnButton.parentDevice->didHandle->GetObjectInfo(&didoi, btnButton.bOffset, DIPH_BYOFFSET) == DI_OK)
-			Text[1] = didoi.tszName;
-		else
-		LoadString( g_hResourceDLL, IDS_C_UNKNOWN, Text[1], 16 );
+		{
+			const DEVICEKEY *pKey = BindingKey( btnButton.iBinding );
+			DEVICEID id = ( pKey && g_pConfigInput ) ? g_pConfigInput->Resolve( *pKey ) : DEVICE_NONE;
+			if( id != DEVICE_NONE )
+			{
+				lstrcpyn( szKey, g_pConfigInput->ObjectName( id, btnButton.bOffset ).c_str(), ARRAYSIZE(szKey) );
+				Text[1] = szKey;
+			}
+			else
+				LoadString( g_hResourceDLL, IDS_C_UNKNOWN, Text[1], 16 );
+		}
 		Text[2] = TEXT( "" );
 		break;
 
@@ -3631,22 +3581,20 @@ bool GetButtonText( const BUTTON &btnButton, LPTSTR Buffer )
 	return ( bReturn );
 }
 
-// called when scanning devices to assign N64 buttons
-DWORD ScanKeyboard( LPDEVICE lpDevice, LPDWORD lpdwCounter, LPBUTTON pButton )
+// remembers which device a scanned button came from
+static void BindScanned( LPBUTTON pButton, DEVICEID id )
 {
-	HRESULT hr;
-	BYTE cKeys[256] = {0};
+	pButton->iBinding = BindDevice( g_pConfigInput->KeyFor( id, DeviceKindOf( pButton->bBtnType )));
+}
 
-	hr = lpDevice->didHandle->GetDeviceState( sizeof( cKeys ), (LPVOID)&cKeys );
-	if ( FAILED(hr) )
-	{
-			lpDevice->didHandle->Acquire();
-			return FALSE;
-	}
+// called when scanning devices to assign N64 buttons
+DWORD ScanKeyboard( DEVICEID id, LPDWORD lpdwCounter, LPBUTTON pButton )
+{
+	const BYTE *cKeys = g_pConfigInput->State( id ).keys;
 
 	int iGotKey = FALSE;
 
-	for( int i = 1; i < ARRAYSIZE( cKeys ); ++i )
+	for( int i = 1; i < 256; ++i )
 	{
 		if (( cKeys[i] & 0x80 ) )
 		{
@@ -3658,7 +3606,7 @@ DWORD ScanKeyboard( LPDEVICE lpDevice, LPDWORD lpdwCounter, LPBUTTON pButton )
 				pButton->bBtnType = (BYTE)DT_KEYBUTTON;
 				pButton->bAxisID = (BYTE)0;
 				pButton->bOffset = (BYTE)i;
-				pButton->parentDevice = lpDevice;
+				BindScanned( pButton, id );
 			}
 		}
 	}
@@ -3666,29 +3614,24 @@ DWORD ScanKeyboard( LPDEVICE lpDevice, LPDWORD lpdwCounter, LPBUTTON pButton )
 }
 
 // called when scanning devices to assign N64 buttons
-DWORD ScanMouse( LPDEVICE lpDevice, LPDWORD lpdwCounter, LPBUTTON pButton )
+DWORD ScanMouse( DEVICEID id, LPDWORD lpdwCounter, LPBUTTON pButton )
 {
 	static BYTE rgbInitButtons[8];
 	static bool bFirstScan = true;
-	DIMOUSESTATE2 dm_Current;
-	HRESULT hr;
 
 	if ( *lpdwCounter == 0 )
 		bFirstScan = true;
 
-	hr = lpDevice->didHandle->GetDeviceState( sizeof(DIMOUSESTATE2), &dm_Current );
-	if ( FAILED(hr) )
-	{
-		lpDevice->didHandle->Acquire();
+	if ( !g_pConfigInput->IsActive( id ))
 		return FALSE;
-	}
 
+	const DIMOUSESTATE2 &dm_Current = g_pConfigInput->State( id ).mouse;
 
 	if ( bFirstScan )
 	{
 		CopyMemory( rgbInitButtons, dm_Current.rgbButtons, sizeof(rgbInitButtons));
 		bFirstScan = false;
-		lpDevice->didHandle->GetDeviceState( sizeof(DIMOUSESTATE2), &dm_Current );
+		return FALSE; // initial scan done; gotta wait until next time
 	}
 
 	int iGotKey = FALSE;
@@ -3702,7 +3645,7 @@ DWORD ScanMouse( LPDEVICE lpDevice, LPDWORD lpdwCounter, LPBUTTON pButton )
 
 	for( i = 0; i < ARRAYSIZE(Mouse); ++i )
 	{
-		lValue =  ((LONG*)&dm_Current)[Mouse[i]];
+		lValue =  ((const LONG*)&dm_Current)[Mouse[i]];
 
 		if( lValue > MOUSE_THRESHOLD )
 		{
@@ -3723,7 +3666,7 @@ DWORD ScanMouse( LPDEVICE lpDevice, LPDWORD lpdwCounter, LPBUTTON pButton )
 		pButton->bBtnType = (BYTE)DT_MOUSEAXE;
 		pButton->bAxisID = (BYTE)bAxeDirection;
 		pButton->bOffset = (BYTE)Mouse[i];
-		pButton->parentDevice = lpDevice;
+		BindScanned( pButton, id );
 	}
 	else
 	{
@@ -3735,7 +3678,7 @@ DWORD ScanMouse( LPDEVICE lpDevice, LPDWORD lpdwCounter, LPBUTTON pButton )
 				pButton->bBtnType = (BYTE)DT_MOUSEBUTTON;
 				pButton->bAxisID = (BYTE)0;
 				pButton->bOffset = (BYTE)i;
-				pButton->parentDevice = lpDevice;
+				BindScanned( pButton, id );
 				break;
 			}
 		}
@@ -3746,27 +3689,29 @@ DWORD ScanMouse( LPDEVICE lpDevice, LPDWORD lpdwCounter, LPBUTTON pButton )
 }
 
 // called when scanning devices to assign N64 buttons
-// tries to read any possible button presses or axes from lpDirectInputDevice; called by ScanDevices
-DWORD ScanGamePad ( LPDEVICE lpDevice, LPDWORD lpdwCounter, LPBUTTON pButton, int iDeviceNumber )
+// tries to read any possible button presses or axes from the device; called by ScanDevices
+DWORD ScanGamePad ( DEVICEID id, LPDWORD lpdwCounter, LPBUTTON pButton )
 {
-	static DIJOYSTATE dj_Initial[MAX_DEVICES];
-	static bool bFirstScan = true;
-	HRESULT hr;
+	static std::vector<DIJOYSTATE> dj_Initial;	// the state each device had when the scan started
+	static std::vector<bool> bHasInitial;
 
 	if ( *lpdwCounter == 0 )
-		bFirstScan = true;
-
-	hr = lpDevice->didHandle->GetDeviceState( sizeof(DIJOYSTATE), &lpDevice->stateAs.joyState );
-	if ( FAILED(hr) )
+		bHasInitial.clear();
+	if ( bHasInitial.size() < (size_t)g_pConfigInput->Count() )
 	{
-			hr = lpDevice->didHandle->Acquire();
-			return FALSE;
+		bHasInitial.resize( g_pConfigInput->Count(), false );
+		dj_Initial.resize( g_pConfigInput->Count() );
 	}
 
-	if ( bFirstScan )
+	if ( !g_pConfigInput->IsActive( id ))
+		return FALSE;
+
+	const DIJOYSTATE &joyState = g_pConfigInput->State( id ).joy;
+
+	if ( !bHasInitial[id] )
 	{
-		dj_Initial[iDeviceNumber] = lpDevice->stateAs.joyState;
-		bFirstScan = false;
+		dj_Initial[id] = joyState;
+		bHasInitial[id] = true;
 		return FALSE; // initial scan done; gotta wait until next time
 	}
 
@@ -3794,18 +3739,18 @@ DWORD ScanGamePad ( LPDEVICE lpDevice, LPDWORD lpdwCounter, LPBUTTON pButton, in
 
 	for( i = 0; i < ARRAYSIZE( JoyPad ); ++i )
 	{
-		lValue =  ((LONG*)&lpDevice->stateAs.joyState)[JoyPad[i][0]];
-		if( lValue != ((LONG*)&(dj_Initial[iDeviceNumber]))[JoyPad[i][0]] )
+		lValue =  ((const LONG*)&joyState)[JoyPad[i][0]];
+		if( lValue != ((LONG*)&(dj_Initial[id]))[JoyPad[i][0]] )
 		{
 			if(( JoyPad[i][1] == DT_JOYAXE ) || ( JoyPad[i][1] == DT_JOYSLIDER ))
 			{
-				if( lValue - ((LONG*)&(dj_Initial[iDeviceNumber]))[JoyPad[i][0]] > lAxePos )
+				if( lValue - ((LONG*)&(dj_Initial[id]))[JoyPad[i][0]] > lAxePos )
 				{
 					iGotKey = SC_SCANSUCCEED;
 					bAxeDirection = AI_AXE_P;
 					break;
 				}
-				else if( lValue - ((LONG*)&(dj_Initial[iDeviceNumber]))[JoyPad[i][0]] < lAxeNeg )
+				else if( lValue - ((LONG*)&(dj_Initial[id]))[JoyPad[i][0]] < lAxeNeg )
 				{
 					iGotKey = SC_SCANSUCCEED;
 					bAxeDirection = AI_AXE_N;
@@ -3833,19 +3778,19 @@ DWORD ScanGamePad ( LPDEVICE lpDevice, LPDWORD lpdwCounter, LPBUTTON pButton, in
 		pButton->bBtnType = (BYTE)JoyPad[i][1];
 		pButton->bAxisID = (BYTE)bAxeDirection;
 		pButton->bOffset = (BYTE)JoyPad[i][0];
-		pButton->parentDevice = lpDevice;
+		BindScanned( pButton, id );
 	}
 	else
 	{
-		for( i = 0; i < ARRAYSIZE( lpDevice->stateAs.joyState.rgbButtons ); ++i )
+		for( i = 0; i < ARRAYSIZE( joyState.rgbButtons ); ++i )
 		{
-			if (( lpDevice->stateAs.joyState.rgbButtons[i] & 0x80 ))
+			if (( joyState.rgbButtons[i] & 0x80 ))
 			{
 				iGotKey = SC_SCANSUCCEED;
 				pButton->bBtnType = (BYTE)DT_JOYBUTTON;
 				pButton->bAxisID = (BYTE)0;
 				pButton->bOffset = (BYTE)i;
-				pButton->parentDevice = lpDevice;
+				BindScanned( pButton, id );
 				break;
 			}
 		}
@@ -3856,51 +3801,29 @@ DWORD ScanGamePad ( LPDEVICE lpDevice, LPDWORD lpdwCounter, LPBUTTON pButton, in
 
 // called when we assign a control to an N64 button
 // returns FALSE if no keyscans recorded, SC_SCANESCAPE if escape pressed on keyboard (to abort), or SC_SUCCEED for a good read
-// *apDirectInputDevices is an array of only 2 devices; sys keyboard, sys mouse
 DWORD ScanDevices( LPDWORD lpdwCounter, LPBUTTON pButton )
 {
-	// Do ALL our polling first-- this ensures consistency (i.e. every device always gets polled at same interval)
-/*	if( g_sysKeyboard.didHandle )
-	{
- 		if( FAILED(g_sysKeyboard.didHandle->Poll()))
-			g_sysKeyboard.didHandle->Acquire();
-	} */
-	if( g_sysMouse.didHandle )
-	{
-		if( FAILED(g_sysMouse.didHandle->Poll()))
-			g_sysMouse.didHandle->Acquire();
-	}
-	for (int i = 0; i < g_nDevices; i++)
-		if (g_devList[i].didHandle)
-			if (FAILED(g_devList[i].didHandle->Poll()))
-				g_devList[i].didHandle->Acquire();
+	if( !g_pConfigInput )
+		return FALSE;
+
+	g_pConfigInput->Update();
 
 	// While we have devices to scan,
 	// if it's a keyboard, ScanKeyboard; if it's a mouse, ScanMouse;
 	// otherwise ScanGamePad.
 
-	DWORD dwReturn = FALSE;
+	DWORD dwReturn = ScanMouse( DEVICE_SYSMOUSE, lpdwCounter, pButton );
 
-//	if( !dwReturn && g_sysKeyboard.didHandle )
-//		dwReturn = ScanKeyboard( &g_sysKeyboard, lpdwCounter, pButton );
-
-	if( !dwReturn && g_sysMouse.didHandle )
-		dwReturn = ScanMouse( &g_sysMouse, lpdwCounter, pButton );
-
-	// ScanGamePad on ALL remaining devices
-	for (int i = 0; !dwReturn && i < g_nDevices; i++)
-		if (g_devList[i].didHandle)
+	for (DEVICEID id = 0; !dwReturn && id < g_pConfigInput->Count(); id++)
+		if (g_pConfigInput->IsActive( id ))
 		{
-			switch (LOBYTE(g_devList[i].dwDevType))
+			switch (g_pConfigInput->Info( id ).kind)
 			{
-			case DI8DEVTYPE_KEYBOARD:
-				dwReturn = ScanKeyboard( &g_devList[i], lpdwCounter, pButton );
-				break;
-			case DI8DEVTYPE_MOUSE:
-				dwReturn = ScanMouse( &g_devList[i], lpdwCounter, pButton );
+			case DeviceKind::Keyboard:
+				dwReturn = ScanKeyboard( id, lpdwCounter, pButton );
 				break;
 			default:
-				dwReturn = ScanGamePad( &g_devList[i], lpdwCounter, pButton, i );
+				dwReturn = ScanGamePad( id, lpdwCounter, pButton );
 			}
 		}
 
@@ -4010,14 +3933,11 @@ void GetCurrentConfiguration()
 
 		pcController->pPakData = NULL;
 
-		for( int iDevice = 0; iDevice < ARRAYSIZE(g_devList) && g_devList[iDevice].dwDevType; ++iDevice )
+		DEVICEID iDevice = g_pConfigInput->FindByGuid( pcController->guidFFDevice );
+		if( iDevice != DEVICE_NONE )
 		{
-			if(	g_devList[iDevice].guidInstance == pcController->guidFFDevice )
-			{
-				g_ivConfig->FFDevices[i].bProductCounter = g_devList[iDevice].bProductCounter;
-				lstrcpyn( g_ivConfig->FFDevices[i].szProductName, g_devList[iDevice].szProductName, MAX_PATH );
-				break;
-			}
+			g_ivConfig->FFDevices[i].bProductCounter = g_pConfigInput->Info( iDevice ).bProductCounter;
+			lstrcpyn( g_ivConfig->FFDevices[i].szProductName, g_pConfigInput->Info( iDevice ).productName.c_str(), MAX_PATH );
 		}
 	}
 
@@ -4071,10 +3991,10 @@ void UpdateControllerStructures()
 		}
 
 
-		int iDevice = FindDeviceinList( g_ivConfig->FFDevices[i].szProductName, g_ivConfig->FFDevices[i].bProductCounter, true );
-		if( iDevice != -1 && g_devList[iDevice].bEffType )
+		DEVICEID iDevice = *g_ivConfig->FFDevices[i].szProductName ? g_pConfigInput->FindByName( g_ivConfig->FFDevices[i].szProductName, g_ivConfig->FFDevices[i].bProductCounter, true ) : DEVICE_NONE;
+		if( iDevice != DEVICE_NONE && g_pConfigInput->Info( iDevice ).effType != RumbleType::None )
 		{
-			g_pcControllers[i].guidFFDevice = g_devList[iDevice].guidInstance;
+			g_pcControllers[i].guidFFDevice = g_pConfigInput->Info( iDevice ).guidInstance;
 		}
 		else
 		{
@@ -4088,8 +4008,6 @@ void UpdateControllerStructures()
 		if (g_pcControllers[i].fPlugged)
 			g_iFirstController = i;
 	}
-
-	RevalidatePendingBindings();
 
 	LeaveCriticalSection( &g_critical );
 	return;

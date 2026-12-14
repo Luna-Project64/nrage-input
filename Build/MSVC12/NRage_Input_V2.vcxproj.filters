@@ -17,6 +17,9 @@
     </ResourceCompile>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="..\..\ControllerInput.cpp">
+      <Filter>Source</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\Debug.cpp">
       <Filter>Source</Filter>
     </ClCompile>
@@ -56,6 +59,9 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\..\commonIncludes.h">
+      <Filter>Headers</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\ControllerInput.h">
       <Filter>Headers</Filter>
     </ClInclude>
     <ClInclude Include="..\..\Debug.h">

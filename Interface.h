@@ -40,9 +40,10 @@ void SetControllerDefaults( CONTROLLER *pcController );
 #define SC_SCANESCAPE		0x10
 
 #define TIMER_BUTTON		1
+#define TIMER_RUMBLETEST	2
 
 #define INTERVAL_BUTTON		20
-#define INTERVAL_RUMBLETEST	20
+#define INTERVAL_RUMBLETEST	400
 
 #define MPAK_FORMATABLE		0x01
 #define MPAK_READABLE		0x02
