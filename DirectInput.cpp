@@ -348,11 +348,25 @@ DEVICEID DInputDeviceSet::FindByName(std::string_view productName, BYTE bProduct
 	return bProductCounter > 0 ? last : first;
 }
 
+DEVICEID DInputDeviceSet::FindByNameUnconnected(std::string_view productName) const
+{
+	for (size_t i = 0; i < m_devices.size(); i++)
+	{
+		const DEVICEINFO &info = m_devices[i].info;
+		if (info.productName != productName)
+			continue;
+		if (m_devices[i].pHandle == nullptr)
+			return (DEVICEID)i;
+	}
+
+	return DEVICE_NONE;
+}
+
 DEVICEID DInputDeviceSet::Resolve(const DEVICEKEY &key) const
 {
 	if (key.kind == DeviceKind::Mouse)
 		return DEVICE_SYSMOUSE;
-	DEVICEID id = FindByGuid(key.guid);
+	DEVICEID id = FindByName(key.productName, key.bProductCounter, false);
 	if (id != DEVICE_NONE)
 		return id;
 	if (key.kind == DeviceKind::Keyboard)
@@ -368,7 +382,7 @@ DEVICEKEY DInputDeviceSet::KeyFor(DEVICEID id, DeviceKind kind) const
 {
 	const DEVICEINFO &info = DeviceAt(id).info;
 	DEVICEKEY key = {};
-	key.guid = info.guidInstance;
+	//key.guid = info.guidInstance;
 	key.productName = info.productName;
 	key.bProductCounter = info.bProductCounter;
 	key.kind = kind;
@@ -547,9 +561,7 @@ void DInputDeviceSet::EnumThreadMain()
 	std::unique_lock<std::mutex> lock(m_enumMutex);
 	while (!enumStop_)
 	{
-		m_enumCv.wait_for(lock, std::chrono::milliseconds(ENUM_POLL_INTERVAL_MS),
-						  [this]
-						  { return enumStop_ || m_fRescanRequested; });
+		m_enumCv.wait(lock, [this] { return enumStop_ || m_fRescanRequested; });
 		if (enumStop_)
 			break;
 		m_fRescanRequested = false;
@@ -587,6 +599,11 @@ void DInputDeviceSet::MergeEnumeration(const std::vector<DIDEVICEINSTANCE> &vFou
 	for (const DIDEVICEINSTANCE &ddi : vFound)
 	{
 		DEVICEID id = FindByGuid(ddi.guidInstance);
+		if (id == DEVICE_NONE)
+		{
+            id = FindByNameUnconnected(ddi.tszProductName);
+		}
+
 		if (id == DEVICE_NONE)
 		{
 			AddDevice(ddi);
@@ -785,31 +802,47 @@ bool DInputDeviceSet::TryAcquire(Device &dev, bool fForce, HRESULT *phr)
 		dev.dwPhaseDeadline = now + SETTLE_MS;
 		return true;
 	}
+
 	dev.dwPhaseDeadline = now + REACQUIRE_INTERVAL_MS;
+	if (hr != DIERR_OTHERAPPHASPRIO)
+	{
+		CloseDevice(dev);
+		Neutralize(dev);
+		SetPhase(dev, Phase::Closed);
+		RequestRescan();
+	}
+
 	return false;
 }
 
 void DInputDeviceSet::ReadDevice(Device &dev)
 {
-	dev.pHandle->Poll();
 	DEVICESTATE s;
-	HRESULT hr = dev.pHandle->GetDeviceState(StateSizeOf(dev.info.kind), &s);
+	HRESULT hr = dev.pHandle->Poll();
+	if (DIERR_INPUTLOST == hr)
+        goto fail;
+
+	hr = dev.pHandle->GetDeviceState(StateSizeOf(dev.info.kind), &s);
 	if (SUCCEEDED(hr))
 	{
 		dev.state = s;
 		return;
 	}
+
+fail:
+	DWORD now = GetTickCount();
+	dev.dwPhaseDeadline = now + REACQUIRE_INTERVAL_MS;
+	CloseDevice(dev);
 	Neutralize(dev);
-	SetPhase(dev, Phase::Reacquiring);
-	dev.dwPhaseDeadline = GetTickCount();
-	if (hr != DIERR_INPUTLOST && hr != DIERR_NOTACQUIRED)
-		dev.dwPhaseDeadline += REACQUIRE_INTERVAL_MS; // likely unplugged: back off until the next rescan decides
+	SetPhase(dev, Phase::Closed);
+	RequestRescan();
 }
 
 void DInputDeviceSet::SetPhase(Device &dev, Phase phase)
 {
 	if ((dev.phase == Phase::Disconnected) != (phase == Phase::Disconnected))
 		m_dwGeneration++;
+
 	dev.phase = phase;
 }
 

@@ -3544,7 +3544,8 @@ bool GetButtonText( const BUTTON &btnButton, LPTSTR Buffer )
 		LoadString( g_hResourceDLL, iDevice[2], Text[0], 16 );
 		//TODO: this is great! can we do this for all of them?
 		{
-			const DEVICEKEY *pKey = BindingKey( btnButton.iBinding );
+			const BindingKey *pBKey = FindBindingKey( btnButton.iBinding );
+            const DEVICEKEY* pKey = pBKey ? &pBKey->dev : NULL;
 			DEVICEID id = ( pKey && g_pConfigInput ) ? g_pConfigInput->Resolve( *pKey ) : DEVICE_NONE;
 			if( id != DEVICE_NONE )
 			{
@@ -3584,7 +3585,7 @@ bool GetButtonText( const BUTTON &btnButton, LPTSTR Buffer )
 // remembers which device a scanned button came from
 static void BindScanned( LPBUTTON pButton, DEVICEID id )
 {
-	pButton->iBinding = BindDevice( g_pConfigInput->KeyFor( id, DeviceKindOf( pButton->bBtnType )));
+	pButton->iBinding = BindDevice( g_pConfigInput->KeyFor( id, DeviceKindOf( pButton->bBtnType )), g_pConfigInput->GuidFor( id ) );
 }
 
 // called when scanning devices to assign N64 buttons

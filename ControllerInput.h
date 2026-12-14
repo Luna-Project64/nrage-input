@@ -7,8 +7,14 @@
 extern GameInput *g_pGameInput;
 extern ConfigInput *g_pConfigInput;
 
-int BindDevice( const DEVICEKEY &key );
-const DEVICEKEY *BindingKey( int iBinding );
+struct BindingKey
+{
+	DEVICEKEY dev;
+	GUID guid;
+};
+
+int BindDevice( const DEVICEKEY &key, const GUID& guid );
+const BindingKey *FindBindingKey( int iBinding );
 DeviceKind DeviceKindOf( BYTE bBtnType );
 
 void RebuildGameInput();

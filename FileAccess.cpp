@@ -74,23 +74,23 @@ static bool BindFromConfig( BUTTON &btn, REFGUID guid, LPCTSTR pszDeviceName, BY
 
 	DEVICEKEY key = {};
 	key.kind = DeviceKindOf( btn.bBtnType );
-	key.guid = guid;
+	GUID kguid = guid;
 	key.productName = pszDeviceName;
 	key.bProductCounter = bDeviceNr;
 
 	if( key.kind == DeviceKind::Mouse )	// the given name and number are ignored for the mouse
 	{
-		key.guid = GUID_SysMouse;
+		kguid = GUID_SysMouse;
 		key.productName = STRING_GUID_SYSMOUSE;
 		key.bProductCounter = 0;
 	}
-	else if( key.kind == DeviceKind::Keyboard && IsEqualGUID( key.guid, GUID_NULL ))
-		key.guid = GUID_SysKeyboard;
+	else if( key.kind == DeviceKind::Keyboard && IsEqualGUID( kguid, GUID_NULL ))
+		kguid = GUID_SysKeyboard;
 
 	if( bIsInterface && key.kind == DeviceKind::Pad && ( !g_pConfigInput || g_pConfigInput->Resolve( key ) == DEVICE_NONE ))
 		return false;
 
-	btn.iBinding = BindDevice( key );
+	btn.iBinding = BindDevice( key, kguid );
 	return true;
 }
 
@@ -1580,7 +1580,8 @@ void DumpStreams(FILE * fFile, BINDINGSTREAMS &streams, bool bIsINI)
 
 		for (std::map<int, string>::const_iterator it = streams.byDevice.begin(); it != streams.byDevice.end(); ++it)
 		{
-			const DEVICEKEY *pKey = BindingKey(it->first);
+			const struct BindingKey *pBKey = FindBindingKey(it->first);
+			const DEVICEKEY* pKey = pBKey ? &pBKey->dev : NULL;
 			if (!pKey || it->second.empty() || ( pKey->kind == DeviceKind::Mouse ) != ( pass == 0 ))
 				continue;
 
@@ -1590,7 +1591,7 @@ void DumpStreams(FILE * fFile, BINDINGSTREAMS &streams, bool bIsINI)
 				if (bIsINI)
 				{
 					fprintf(fFile, "# %s\n", pszName);
-					GUIDtoStringA(szGUID, pKey->guid);
+					GUIDtoStringA(szGUID, pBKey->guid);
 					fprintf(fFile, STRING_INI_DINPUTGUID "=%s\n", szGUID);
 				}
 				else
@@ -1608,7 +1609,7 @@ void DumpStreams(FILE * fFile, BINDINGSTREAMS &streams, bool bIsINI)
 				// GUID last: reading a name or number line clears the cached GUID
 				fprintf(fFile, STRING_INI_DINPUTNAME "=%s\n", pszName);
 				fprintf(fFile, STRING_INI_DINPUTNR "=%02X\n", pKey->bProductCounter);
-				GUIDtoStringA(szGUID, pKey->guid);
+				GUIDtoStringA(szGUID, pBKey->guid);
 				fprintf(fFile, STRING_INI_DINPUTGUID "=%s\n", szGUID);
 			}
 			else

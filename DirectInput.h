@@ -94,9 +94,10 @@ struct DEVICEINFO
 	bool fAdaptoid;
 };
 
+// For now I am not using GUID for an actual lookups. It is way too unreliable 
 struct DEVICEKEY
 {
-	GUID guid;
+	// GUID guid;
 	std::string productName;
 	BYTE bProductCounter;
 	DeviceKind kind;
@@ -167,6 +168,7 @@ public:
 
 	DEVICEID FindByGuid(REFGUID guid) const;
 	DEVICEID FindByName(std::string_view productName, BYTE bProductCounter, bool fFindSimilar) const;
+	DEVICEID FindByNameUnconnected(std::string_view productName) const;
 	DEVICEID Resolve(const DEVICEKEY &key) const;
 	DEVICEKEY KeyFor(DEVICEID id, DeviceKind kind) const;
 
@@ -320,6 +322,7 @@ public:
 	}
 	DEVICEID Resolve(const DEVICEKEY &key) const { return m_set.Resolve(key); }
 	DEVICEKEY KeyFor(DEVICEID id, DeviceKind kind) const { return m_set.KeyFor(id, kind); }
+	GUID GuidFor(DEVICEID id) const { return m_set.Info(id).guidInstance; }
 
 	const DEVICESTATE &State(DEVICEID id) const { return m_set.State(id); }
 

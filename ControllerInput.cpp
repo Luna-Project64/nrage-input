@@ -44,7 +44,8 @@ ConfigInput *g_pConfigInput = NULL;
 
 // Binding keys: every BUTTON that is bound to a device refers to it by an index into this table
 // (BUTTON::iBinding - 1). The table is also the slot list of the GameInput.
-static std::vector<DEVICEKEY> g_vBindingKeys;
+
+static std::vector<BindingKey> g_vBindingKeys;
 
 static bool SameDevice( const DEVICEKEY &a, const DEVICEKEY &b )
 {
@@ -52,8 +53,8 @@ static bool SameDevice( const DEVICEKEY &a, const DEVICEKEY &b )
 		return false;
 	if( a.kind == DeviceKind::Mouse )
 		return true;
-	if( !IsEqualGUID( a.guid, GUID_NULL ) || !IsEqualGUID( b.guid, GUID_NULL ))
-		return IsEqualGUID( a.guid, b.guid ) != 0;
+	//if( !IsEqualGUID( a.guid, GUID_NULL ) || !IsEqualGUID( b.guid, GUID_NULL ))
+	//	return IsEqualGUID( a.guid, b.guid ) != 0;
 	return a.productName == b.productName && a.bProductCounter == b.bProductCounter;
 }
 
@@ -71,17 +72,17 @@ DeviceKind DeviceKindOf( BYTE bBtnType )
 	}
 }
 
-int BindDevice( const DEVICEKEY &key )
+int BindDevice( const DEVICEKEY &key, const GUID& guid )
 {
 	for( size_t i = 0; i < g_vBindingKeys.size(); ++i )
-		if( SameDevice( g_vBindingKeys[i], key ))
+		if( SameDevice( g_vBindingKeys[i].dev, key ))
 			return (int)i + 1;
 
-	g_vBindingKeys.push_back( key );
+	g_vBindingKeys.push_back( { key, guid } );
 	return (int)g_vBindingKeys.size();
 }
 
-const DEVICEKEY *BindingKey( int iBinding )
+const struct BindingKey *FindBindingKey( int iBinding )
 {
 	if( iBinding <= 0 || (size_t)iBinding > g_vBindingKeys.size() )
 		return NULL;
@@ -105,7 +106,7 @@ template<class F> static void ForEachButton( F f )
 
 static void CompactBindingKeys()
 {
-	std::vector<DEVICEKEY> vOld;
+	std::vector<BindingKey> vOld;
 	vOld.swap( g_vBindingKeys );
 
 	ForEachButton( [&]( BUTTON &btn )
@@ -113,7 +114,7 @@ static void CompactBindingKeys()
 		if( btn.iBinding <= 0 || (size_t)btn.iBinding > vOld.size() )
 			btn.iBinding = 0;
 		else
-			btn.iBinding = BindDevice( vOld[btn.iBinding - 1] );
+			btn.iBinding = BindDevice( vOld[btn.iBinding - 1].dev, vOld[btn.iBinding - 1].guid );
 	} );
 }
 
@@ -208,9 +209,14 @@ void RebuildGameInput()
 
 	GAMEINPUTDESC desc = {};
 	desc.hMainWindow = g_strEmuInfo.hMainWindow;
-	desc.slotKeys = g_vBindingKeys;
+
+	for (const auto& bindingKey : g_vBindingKeys)
+	{
+		desc.slotKeys.push_back(bindingKey.dev);
+	}
+
 	DEVICEKEY mouse = {};	// the mouse is always opened, so that the mouse lock shortcut works without a mouse binding
-	mouse.guid = GUID_SysMouse;
+	//mouse.guid = GUID_SysMouse;
 	mouse.kind = DeviceKind::Mouse;
 	desc.slotKeys.push_back( mouse );
 	desc.fMouseExclusive = g_bExclusiveMouse;
