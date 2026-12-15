@@ -2,6 +2,7 @@
 
 #include <Windows.h>
 #include "ControllerSpecs/Controller #1.1.h"
+#include "LunaWinEscapeApi.h"
 
 enum LunaExCommand
 {
@@ -17,4 +18,5 @@ namespace Luna
 {
 	extern HWND gMainWindow;
 	extern LunaExCommandFn gExCommandHandler;
+	extern LunaWinEscapeApi gWinEscape;
 }

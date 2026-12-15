@@ -32,6 +32,7 @@
 #include "FileAccess.h"
 #include "DirectInput.h"
 #include "ControllerInput.h"
+#include "Luna.h"
 #include <commdlg.h>
 #include <string.h>
 #include <string>
@@ -947,8 +948,77 @@ BOOL SendFilestoList( HWND hDlgItem, WORD wType )
 	return Success;
 }
 
+static std::string TcharToUtf8( const TCHAR *psz )
+{
+#ifdef UNICODE
+	int n = WideCharToMultiByte( CP_UTF8, 0, psz, -1, NULL, 0, NULL, NULL );
+	if( n <= 1 )
+		return std::string();
+	std::string utf8( n - 1, '\0' );
+	WideCharToMultiByte( CP_UTF8, 0, psz, -1, &utf8[0], n, NULL, NULL );
+	return utf8;
+#else
+	return psz;
+#endif
+}
+
+static std::basic_string<TCHAR> Utf8ToTchar( const char *psz, size_t len )
+{
+#ifdef UNICODE
+	int n = MultiByteToWideChar( CP_UTF8, 0, psz, (int)len, NULL, 0 );
+	if( n <= 0 )
+		return std::wstring();
+	std::wstring wide( n, L'\0' );
+	MultiByteToWideChar( CP_UTF8, 0, psz, (int)len, &wide[0], n );
+	return wide;
+#else
+	return std::string( psz, len );
+#endif
+}
+
+template<typename F>
+static bool RunWinEscapeDialog( F call, TCHAR *pszResult, size_t nResultSize )
+{
+	std::string out( MAX_PATH * 4, '\0' );
+	size_t len = call( &out[0], out.size() );
+	if( len >= out.size() )
+	{
+		out.assign( len + 1, '\0' );
+		len = call( &out[0], out.size() );
+	}
+	if( len == 0 || len >= out.size() )
+		return false;
+
+	std::basic_string<TCHAR> result = Utf8ToTchar( out.c_str(), len );
+	if( result.empty() )
+		return false;
+	lstrcpyn( pszResult, result.c_str(), (int)nResultSize );
+	return true;
+}
+
 bool BrowseFolders( HWND hwndParent, TCHAR *pszHeader, TCHAR *pszDirectory )
 {
+	if( Luna::gWinEscape.ChooseDirectory )
+	{
+		std::string initialDir = TcharToUtf8( pszDirectory );
+		std::wstring title;
+		if( pszHeader )
+		{
+			std::string utf8 = TcharToUtf8( pszHeader );
+			int n = MultiByteToWideChar( CP_UTF8, 0, utf8.c_str(), -1, NULL, 0 );
+			if( n > 1 )
+			{
+				title.assign( n - 1, L'\0' );
+				MultiByteToWideChar( CP_UTF8, 0, utf8.c_str(), -1, &title[0], n );
+			}
+		}
+		return RunWinEscapeDialog( [&]( char *out, size_t outSize )
+		{
+			return Luna::gWinEscape.ChooseDirectory( hwndParent, title.empty() ? NULL : title.c_str(),
+				initialDir.empty() ? NULL : initialDir.c_str(), out, outSize );
+		}, pszDirectory, MAX_PATH );
+	}
+
 	ITEMIDLIST *piStart = NULL;
 
 	if( pszDirectory[0] != '\0')
@@ -1154,7 +1224,34 @@ bool BrowseFile( HWND hDlg, TCHAR *pszFileName, DWORD dwType, bool fSave )
 	oFile.lpfnHook			= NULL;
 	oFile.lpTemplateName	= NULL;
 
-	if( fSave )
+	if( (fSave ? Luna::gWinEscape.SaveFileDialog : Luna::gWinEscape.OpenFileDialog) != NULL )
+	{
+		// The resource strings only hold a name like "MemPak (*.mpk)" -> split it into pieces
+		pszFilter[DEFAULT_BUFFER - 1] = _T('\0');
+		std::string filterName = TcharToUtf8( pszFilter );
+		std::string filterPattern = "*.*";
+		size_t open = filterName.rfind( '(' );
+		size_t close = filterName.rfind( ')' );
+		if( open != std::string::npos && close != std::string::npos && close > open + 1 )
+			filterPattern = filterName.substr( open + 1, close - open - 1 );
+
+		LunaWinEscapeFilter filters[1] = { { filterName.c_str(), filterPattern.c_str() } };
+
+		std::string initialDir = TcharToUtf8( szInitialDir );
+		std::string defaultName = TcharToUtf8( szFileName );
+		const char *pInitialDir = initialDir.empty() ? NULL : initialDir.c_str();
+		const bool fMustExist = ( dwFlags & OFN_FILEMUSTEXIST ) != 0;
+
+		bool fPicked = RunWinEscapeDialog( [&]( char *out, size_t outSize )
+		{
+			return fSave
+				 ? Luna::gWinEscape.SaveFileDialog( hDlg, filters, 1, defaultName.empty() ? NULL : defaultName.c_str(), pInitialDir, out, outSize )
+				 : Luna::gWinEscape.OpenFileDialog( hDlg, fMustExist ? 1 : 0, filters, 1, pInitialDir, out, outSize );
+		}, szFileName, ARRAYSIZE(szFileName) );
+		if( !fPicked )
+			return false;
+	}
+	else if( fSave )
 	{
 		if( !GetSaveFileName( &oFile ))
 			return false;

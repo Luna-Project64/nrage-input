@@ -13,6 +13,7 @@ PARALLEL_RSP_1.0 {
     SetSettingInfo;
     SetSettingInfo2;
     LunaSetExCommandHandler;
+    LunaRegisterWinEscapeApi;
     InitiateControllers;
     GetKeys;
     ControllerCommand;

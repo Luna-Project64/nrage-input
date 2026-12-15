@@ -857,6 +857,11 @@ extern "C" EXPORT void CALL LunaSetExCommandHandler(LunaExCommandFn fn)
 	Luna::gExCommandHandler = fn;
 }
 
+extern "C" EXPORT void CALL LunaRegisterWinEscapeApi(const LunaWinEscapeApi* api)
+{
+	memcpy(&Luna::gWinEscape, api, api->size < sizeof(Luna::gWinEscape) ? api->size : sizeof(Luna::gWinEscape));
+}
+
 // Prepare a global heap.  Use P_malloc and P_free as wrappers to grab/release memory.
 bool prepareHeap()
 {
