@@ -38,6 +38,7 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <shlwapi.h>
 using std::string;
 
 #ifndef IDR_PROFILE_DEFAULT1
@@ -856,13 +857,21 @@ bool GetDirectory( LPTSTR pszDirectory, WORD wDirID )
 		lstrcpyn( szBuffer, pszDirectory, MAX_PATH );
 	else
 	{
-		GetModuleFileName( NULL, szBuffer, MAX_PATH );
-		pSlash = _tcsrchr( szBuffer, PATH_SLASH );
-		++pSlash;
-		lstrcpyn( pSlash, pszDirectory, MAX_PATH );
+		SHGetFolderPath(NULL,
+			CSIDL_APPDATA,
+			NULL,
+			0,
+			szBuffer);
+
+		PathAppend(szBuffer, "NRage");
+		CreateDirectory(szBuffer, NULL);
+		PathAppend(szBuffer, pszDirectory);
+		CreateDirectory( szBuffer, NULL );
 	}
 #ifndef DOWS
 	GetFullPathName( szBuffer, MAX_PATH, pszDirectory, &pSlash );
+#else
+	strncpy(pszDirectory, szBuffer, MAX_PATH);
 #endif
 
 	pSlash = &pszDirectory[lstrlen( pszDirectory ) - 1];

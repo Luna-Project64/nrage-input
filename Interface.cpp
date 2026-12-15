@@ -2342,6 +2342,9 @@ INT_PTR CALLBACK MemPakProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam 
 
 	case WM_USER_UPDATE:
 		pszMemPakFile = g_ivConfig->Controllers[g_ivConfig->ChosenTab].szMempakFile;
+		if( pszMemPakFile[0] == _T('\0') ) 
+			wsprintf( pszMemPakFile, _T("Controller%d.mpk"), g_ivConfig->ChosenTab + 1 );
+
 		iSelectedNote = -1;
 
 		// Mempak List Window

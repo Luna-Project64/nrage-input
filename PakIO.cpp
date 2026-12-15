@@ -71,6 +71,11 @@ bool InitControllerPak( const int iControl )
 				  szFullPath[MAX_PATH+1],
 				  *pcFile;
 
+			if( g_pcControllers[iControl].szMempakFile[0] == _T('\0') )
+			{
+				wsprintf( g_pcControllers[iControl].szMempakFile, _T("Controller%d.mpk"), iControl + 1 );
+			}
+
 			GetAbsoluteFileName( szBuffer, g_pcControllers[iControl].szMempakFile, DIRECTORY_MEMPAK );
 #ifdef DOWS
 			// path is already absolute; just copy it and find the filename part
