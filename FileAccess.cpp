@@ -1046,6 +1046,7 @@ bool SaveLastBrowseDir( TCHAR *pszFileName, DWORD dwType )
 bool BrowseFile( HWND hDlg, TCHAR *pszFileName, DWORD dwType, bool fSave )
 {
 	TCHAR pszFilter[DEFAULT_BUFFER];
+	TCHAR szTitle[DEFAULT_BUFFER];
 	TCHAR *pszTitle = NULL;
 	DWORD dwFlags = /*OFN_DONTADDTORECENT |*/ OFN_NOCHANGEDIR;
 	dwFlags |= (fSave)	? OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT
@@ -1066,7 +1067,8 @@ bool BrowseFile( HWND hDlg, TCHAR *pszFileName, DWORD dwType, bool fSave )
 		LoadString( g_hResourceDLL, IDS_DLG_MPKN64, pszFilter, DEFAULT_BUFFER );
 		if( !fSave )
 		{
-			LoadString( g_hResourceDLL, IDS_DLG_MPCHOOSE, pszTitle, DEFAULT_BUFFER );
+			if( LoadString( g_hResourceDLL, IDS_DLG_MPCHOOSE, szTitle, DEFAULT_BUFFER ) )
+				pszTitle = szTitle;
 			dwFlags = OFN_HIDEREADONLY;
 		}
 		pszExt = _T("mpk");
