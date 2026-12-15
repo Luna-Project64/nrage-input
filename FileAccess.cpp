@@ -1224,7 +1224,7 @@ bool BrowseFile( HWND hDlg, TCHAR *pszFileName, DWORD dwType, bool fSave )
 	oFile.lpfnHook			= NULL;
 	oFile.lpTemplateName	= NULL;
 
-	if( (fSave ? Luna::gWinEscape.SaveFileDialog : Luna::gWinEscape.OpenFileDialog) != NULL )
+	if( fSave ? (Luna::gWinEscape.SaveFileDialog != NULL) : (Luna::gWinEscape.OpenFileDialog != NULL) )
 	{
 		// The resource strings only hold a name like "MemPak (*.mpk)" -> split it into pieces
 		pszFilter[DEFAULT_BUFFER - 1] = _T('\0');
