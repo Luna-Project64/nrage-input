@@ -817,7 +817,7 @@ bool DInputDeviceSet::TryAcquire(Device &dev, bool fForce, HRESULT *phr)
 
 void DInputDeviceSet::ReadDevice(Device &dev)
 {
-	DEVICESTATE s;
+	DEVICESTATE s = {};
 	HRESULT hr = dev.pHandle->Poll();
 	if (DIERR_INPUTLOST == hr)
         goto fail;
