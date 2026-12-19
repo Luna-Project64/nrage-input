@@ -4,9 +4,7 @@ PARALLEL_RSP_1.0 {
     DllConfig;
     DllAbout;
     DllTest;
-    DoRspCycles;
     GetDllInfo;
-    InitiateRSP;
     RomOpen;
     RomClosed;
     PluginLoaded;
